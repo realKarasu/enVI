@@ -84,7 +84,12 @@ pub struct Header {
     pub ready: u32,
     pub _pad: u32,
     pub next_seq: u64,
-    pub _reserved: [u64; 3],
+    /// Bit `i` is set while the mod in slot `i` has its menu on screen, that is while the menu
+    /// takes the keyboard. Written with atomic or/and outside the lock, so the runtime
+    /// hosting the game (VIctory) can read it at any time and keep those keys away from the
+    /// player. Reads as 0 on a bus made by an older mod (the field was reserved).
+    pub menus_open: u64,
+    pub _reserved: [u64; 2],
 }
 
 #[repr(C)]
@@ -269,7 +274,22 @@ impl Bus {
         let generation = m.generation;
         drop(l);
         self.me = Some(i);
+        // A copy of this mod that held the slot before may have left its menu open.
+        self.set_menu_open(false);
         Some((i, generation))
+    }
+
+    /// Records whether our menu is on screen, in [`Header::menus_open`].
+    pub fn set_menu_open(&self, open: bool) {
+        let Some(i) = self.me else { return };
+        let bit = 1u64 << i;
+        // SAFETY: an aligned u64 in the committed header, only ever accessed atomically.
+        let word = unsafe { &*(addr_of_mut!((*self.block).header.menus_open) as *const core::sync::atomic::AtomicU64) };
+        if open {
+            word.fetch_or(bit, core::sync::atomic::Ordering::Release);
+        } else {
+            word.fetch_and(!bit, core::sync::atomic::Ordering::Release);
+        }
     }
 
     /// Refreshes our heartbeat (no lock: one aligned 8-byte store).
