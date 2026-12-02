@@ -919,7 +919,7 @@ impl TrainerMenu {
             Row::toggle("Chaos mode", c.on).description("A random effect hits you or the world every few seconds."),
             Row::value("Effect every", alloc::format!("{} s", chaos::INTERVALS[c.interval])).description("Left / Right: how often (and how long a chat vote lasts)."),
             Row::toggle("Chat voting", c.twitch).detail(channel).description(
-                "Your chat picks the next effect: viewers type 1, 2 or 3. Twitch: twitch_channel in viper.toml. Kick and Rumble: set them in the FurrVI launcher.",
+                "Your chat picks the next effect: viewers type 1, 2 or 3. Twitch: twitch_channel in viper.toml. Kick and Rumble: set them in the launcher.",
             ),
             Row::action("Trigger an effect now"),
             Row::submenu("Try an effect").description("Run any one effect now, to see it work (it says when it can't run here)."),
@@ -986,7 +986,7 @@ impl MenuHandler for TrainerMenu {
         self.shown = (u32::MAX, 0);
         Ok(Page::new(
             MAIN,
-            "FurrVI",
+            "enVI",
             alloc::vec![
                 Row::submenu("Player").description("Health, model, scale, money, wanted level."),
                 Row::submenu("Vehicle").description("Spawn by class, repair, customise, boost."),
