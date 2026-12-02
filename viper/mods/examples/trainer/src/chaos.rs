@@ -3,7 +3,7 @@
 //! `3`, and the one with the most votes (one per viewer, the last counts) runs when the round ends.
 //!
 //! Chat sources: Twitch is read here (`twitch_channel` in viper.toml's `[mod]` section). Kick and
-//! Rumble serve their chat only over TLS, which this mod can't speak, so the FurrVI launcher reads them
+//! Rumble serve their chat only over TLS, which this mod can't speak, so the launcher reads them
 //! and hands the messages over in `shvi\chaos_chat.txt` (`platform<TAB>user<TAB>text` lines, written
 //! only when the file doesn't exist; read and deleted here), the same handshake as SHVI's command file.
 //!

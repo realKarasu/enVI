@@ -1,4 +1,6 @@
-// FurrVI trainer menu. Fixed text fields and solid Scaleform drawing primitives.
+// enVI trainer menu. Fixed text fields and solid Scaleform drawing primitives.
+import flash.display.GradientType;
+import flash.display.Graphics;
 import flash.display.Shape;
 import flash.display.Sprite;
 import flash.geom.Matrix;
@@ -21,10 +23,12 @@ class MenuView extends Sprite {
 	static inline var W = 480.0;
 	static inline var SCALE = 1.45;
 	static inline var HEADER_H = 102.0;
-	static inline var LOGO_SIZE = 58;
-	static inline var LOGO_H = 76.0;
-	// Top of the logo fields: centres the capitals in the header with even space above and below.
-	static inline var LOGO_TOP = 18.0;
+	// Wordmark capital height and baseline (from the panel top), in panel pixels: the capitals sit
+	// centred in the header with even space above and below.
+	static inline var LOGO_CAP = 56.0;
+	static inline var LOGO_BASE = 79.0;
+	// Extra space between letters, in font units.
+	static inline var LOGO_TRACK = 40.0;
 	// Italic lean (tan of about 12 degrees), applied as a skew so no oblique font is embedded.
 	static inline var LOGO_SKEW = 0.21;
 	static inline var META_H = 32.0;
@@ -33,9 +37,12 @@ class MenuView extends Sprite {
 	static inline var ROW_TOP = 12.0;
 	static inline var ROW_INSET = 12.0;
 	static inline var MAX_ROWS = 10;
-	static inline var WHITE = 0xF6F4FA;
-	static inline var DARK_TEXT = 0x1D112D;
-	static inline var NEON = 0xCE4CFF;
+	static inline var WHITE = 0xFAF4F4;
+	static inline var DARK_TEXT = 0x2A1012;
+	static inline var NEON = 0xF08A8A;
+	// Sunset on the "VI": violet at the top through pink and coral to gold at the bottom.
+	static var SUNSET:Array<UInt> = [0xA24CFF, 0xEE4F9C, 0xFF7C5E, 0xFFCB6E];
+	static var SUNSET_RATIOS:Array<Int> = [0, 85, 170, 255];
 
 	var panel = new Shape();
 	var logo = new Sprite();
@@ -54,19 +61,14 @@ class MenuView extends Sprite {
 		addChild(panel);
 		addChild(logo);
 
-		var logoY = Y + LOGO_TOP;
-		for (offset in [-2, 2]) {
-			logoLayer(bold, offset, logoY + 2, 0x08060D, 0x8B18A5);
-		}
-		logoLayer(bold, 0, logoY + 2, 0x08060D, 0xEB56F5);
-		logoLayer(bold, 0, logoY, WHITE, 0xD7A0FF);
-		var mid = logoY + LOGO_H * 0.46;
+		drawLogo();
+		var mid = Y + LOGO_BASE - LOGO_CAP * 0.5;
 		logo.transform.matrix = new Matrix(1, 0, -LOGO_SKEW, 1, LOGO_SKEW * mid, 0);
 
 		var metaY = Y + HEADER_H + 5;
 		pageTitle = makeText(this, bold, 32, WHITE, X + 20, Y + 27, W - 40, 48, TextFormatAlign.CENTER);
-		searchField = makeText(this, regular, 15, 0xDBBFF3, X + 20, metaY, W - 120, META_H, TextFormatAlign.LEFT);
-		counter = makeText(this, bold, 15, 0xDFD1ED, X + W - 95, metaY, 75, META_H, TextFormatAlign.RIGHT);
+		searchField = makeText(this, regular, 15, 0xF3C4C4, X + 20, metaY, W - 120, META_H, TextFormatAlign.LEFT);
+		counter = makeText(this, bold, 15, 0xEDD6D6, X + W - 95, metaY, 75, META_H, TextFormatAlign.RIGHT);
 		for (i in 0...MAX_ROWS) {
 			var y = rowY(i) + 7;
 			labels.push(makeText(this, bold, 18, WHITE, X + 27, y, W - 158, ROW_H, TextFormatAlign.LEFT));
@@ -96,10 +98,70 @@ class MenuView extends Sprite {
 		return field;
 	}
 
-	/** One layer of the wordmark: "FurrVI" centred across the panel, "VI" in its own colour. */
-	function logoLayer(font:String, dx:Float, y:Float, furrColor:Int, viColor:Int) {
-		var field = makeText(logo, font, LOGO_SIZE, furrColor, X + dx, y, W, LOGO_H, TextFormatAlign.CENTER, "FurrVI");
-		field.setTextFormat(new TextFormat(font, LOGO_SIZE, viColor, null, null, null, null, null, TextFormatAlign.CENTER), 4, 6);
+	/**
+	 * The "enVI" wordmark, drawn from the bold font's glyph outlines so the "VI" can take a gradient:
+	 * a text field only fills in one colour. "en" is white, "VI" a sunset; dark copies underneath
+	 * give it depth.
+	 */
+	function drawLogo() {
+		var s = LOGO_CAP / 1493; // DejaVu Sans Bold capital height, in font units.
+		var adv = [LogoGlyphs.SMALL_E_ADV, LogoGlyphs.SMALL_N_ADV, LogoGlyphs.CAP_V_ADV];
+		// Ink runs from the "e" (left bearing 88) to the "I" (right edge at 573 of its advance).
+		var ink = adv[0] + adv[1] + adv[2] + 3 * LOGO_TRACK + 573 - 88;
+		var left = X + (W - ink * s) * 0.5 - 88 * s;
+		var xs = [left];
+		for (a in adv) xs.push(xs[xs.length - 1] + (a + LOGO_TRACK) * s);
+		var base = Y + LOGO_BASE;
+		var en = [LogoGlyphs.SMALL_E, LogoGlyphs.SMALL_N];
+		var vi = [LogoGlyphs.CAP_V, LogoGlyphs.CAP_I];
+
+		var layer = new Shape();
+		logo.addChild(layer);
+		var g = layer.graphics;
+		for (dx in [-2.0, 2.0]) {
+			fillGlyphs(g, en, xs, 0, dx, base + 3, s, 0x0A0506, 0.9);
+			fillGlyphs(g, vi, xs, 2, dx, base + 3, s, 0x3C0F2A, 0.9);
+		}
+		fillGlyphs(g, vi, xs, 2, 0, base + 2, s, 0xC23A78, 1);
+		fillGlyphs(g, en, xs, 0, 0, base, s, WHITE, 1);
+		// Solid coral first, so the "VI" keeps a warm colour if a renderer skips gradient fills.
+		fillGlyphs(g, vi, xs, 2, 0, base, s, 0xFF8A6A, 1);
+
+		var top = base - LOGO_CAP;
+		var box = new Matrix();
+		box.createGradientBox(xs[3] + LogoGlyphs.CAP_I_ADV * s - xs[2], LOGO_CAP, Math.PI / 2 - 0.35, xs[2], top);
+		for (i in 0...vi.length) {
+			g.beginGradientFill(GradientType.LINEAR, SUNSET, [1, 1, 1, 1], SUNSET_RATIOS, box);
+			glyph(g, vi[i], xs[2 + i], base, s);
+			g.endFill();
+		}
+	}
+
+	function fillGlyphs(g:Graphics, glyphs:Array<Array<Float>>, xs:Array<Float>, first:Int, dx:Float,
+			base:Float, s:Float, color:Int, alpha:Float) {
+		for (i in 0...glyphs.length) {
+			g.beginFill(color, alpha);
+			glyph(g, glyphs[i], xs[first + i] + dx, base, s);
+			g.endFill();
+		}
+	}
+
+	/** Traces one glyph (see LogoGlyphs): 0 moveTo, 1 lineTo, 2 curveTo; font y points up. */
+	static function glyph(g:Graphics, d:Array<Float>, ox:Float, base:Float, s:Float) {
+		var i = 0;
+		while (i < d.length) {
+			switch (Std.int(d[i])) {
+				case 0:
+					g.moveTo(ox + d[i + 1] * s, base - d[i + 2] * s);
+					i += 3;
+				case 1:
+					g.lineTo(ox + d[i + 1] * s, base - d[i + 2] * s);
+					i += 3;
+				default:
+					g.curveTo(ox + d[i + 1] * s, base - d[i + 2] * s, ox + d[i + 3] * s, base - d[i + 4] * s);
+					i += 5;
+			}
+		}
 	}
 
 	static inline function rowY(index:Int):Float {
@@ -116,9 +178,9 @@ class MenuView extends Sprite {
 		var height = rowY(count - 1) - Y + ROW_H + 14;
 		panel.graphics.clear();
 		rounded(X - 3, Y - 3, W + 6, height + 6, 20, NEON, 0.15);
-		rounded(X, Y, W, height, 16, 0x0C0914, 0.96);
-		rounded(X + 3, Y + 3, W - 6, HEADER_H + 12, 13, 0x1D112A);
-		panel.graphics.beginFill(0x0A0710);
+		rounded(X, Y, W, height, 16, 0x120A0B, 0.96);
+		rounded(X + 3, Y + 3, W - 6, HEADER_H + 12, 13, 0x2A1416);
+		panel.graphics.beginFill(0x0E0808);
 		panel.graphics.drawRect(X + 3, Y + HEADER_H, W - 6, META_H);
 		panel.graphics.endFill();
 		panel.graphics.lineStyle(1.5, NEON, 0.8);
@@ -129,15 +191,15 @@ class MenuView extends Sprite {
 			var y = rowY(i);
 			var selected = i == highlighted;
 			if (selected) {
-				rounded(X + ROW_INSET - 2, y - 2, W - 2 * ROW_INSET + 4, ROW_H + 4, 12, 0xED77F6, 0.42);
+				rounded(X + ROW_INSET - 2, y - 2, W - 2 * ROW_INSET + 4, ROW_H + 4, 12, 0xF4A0A0, 0.42);
 			}
-			rounded(X + ROW_INSET, y, W - 2 * ROW_INSET, ROW_H, 10, selected ? 0xEDD6FF : 0x231A32);
+			rounded(X + ROW_INSET, y, W - 2 * ROW_INSET, ROW_H, 10, selected ? 0xFBDADA : 0x2E1A1C);
 		}
 	}
 
 	@:keep public function viper_set(titleText:String, search:String, counterText:String, rows:String,
 			highlighted:Int, descriptionText:String):Bool {
-		var isRoot = titleText == "FurrVI" || titleText == "Furr VI";
+		var isRoot = titleText == "enVI";
 		var lines = rows == null || rows == "" ? [] : rows.split("\n");
 		var count = Std.int(Math.min(lines.length, MAX_ROWS));
 		drawPanel(count == 0 ? 1 : count, highlighted);
@@ -164,7 +226,7 @@ class MenuView extends Sprite {
 				default: parts.length > 2 ? parts[2] : "";
 			};
 			label.textColor = i == highlighted ? DARK_TEXT : WHITE;
-			detail.textColor = i == highlighted ? DARK_TEXT : 0xDCBAF6;
+			detail.textColor = i == highlighted ? DARK_TEXT : 0xF2B8B8;
 		}
 		if (count == 0) {
 			labels[0].text = "No items";
@@ -197,7 +259,7 @@ class VotePanel extends Sprite {
 	static inline var ROW_H = 42.0;
 	static inline var GAP = 12.0;
 	static inline var MAX = 6;
-	static inline var FILL = 0x9B30FF;
+	static inline var FILL = 0xE07A7A;
 
 	var bars = new Shape();
 	var head:TextField;
