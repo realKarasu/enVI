@@ -198,9 +198,9 @@ fn ui_surface_bytes(width: u32, height: u32) -> Result<u64> {
 /// or at 1920x1080 with `render_1080p`. Returns the scene's size. With
 /// `series_s` the Series S pool size is grown too: its stock 82 MiB holds
 /// two 3840x2160 legacy surfaces and two 1920x1080 targets, not 1440p ones.
-pub(super) fn prepare(image: &mut PreparedImage, render_1080p: bool, series_s: bool) -> Result<(u32, u32)> {
+pub(super) fn prepare(image: &mut PreparedImage, render_1080p: bool, series_s: bool, retail: bool) -> Result<(u32, u32)> {
     ensure!(
-        allow_modded() || image.original_hash.to_hex().as_str() == RETAIL_BUILD,
+        allow_modded() || retail,
         "1440p output is only known for the retail build {RETAIL_BUILD} (set {ALLOW_MODDED_ENV}=1 to allow a modded copy)"
     );
 
@@ -279,9 +279,9 @@ const UPSCALER_SCALE: u32 = 0x0615_d95c;
 /// `prepare`'s 1440p patch) is set to the same scale, as the stock Series X
 /// image pairs them (2/3 each). Every patched instruction is checked against
 /// the stock bytes first; nothing is written if one differs.
-pub(super) fn prepare_upscaler(image: &mut PreparedImage, mode: Mode) -> Result<()> {
+pub(super) fn prepare_upscaler(image: &mut PreparedImage, mode: Mode, retail: bool) -> Result<()> {
     ensure!(
-        allow_modded() || image.original_hash.to_hex().as_str() == RETAIL_BUILD,
+        allow_modded() || retail,
         "the upscaler path is only known for the retail build {RETAIL_BUILD} (set {ALLOW_MODDED_ENV}=1 to allow a modded copy)"
     );
     ensure!(same(&field::<8>(image, RENDERER_SELECTION)?[..], STOCK_RENDERER_SELECTION), "unexpected renderer selection");
@@ -356,15 +356,15 @@ mod tests {
         let bytes = std::fs::read(path).unwrap();
         for preset in [Mode::Quality, Mode::Balanced, Mode::Performance] {
             let mut image = jaxe_loader::prepare(&bytes).unwrap();
-            prepare(&mut image, false, true).unwrap();
-            prepare_upscaler(&mut image, preset).unwrap();
+            prepare(&mut image, false, true, true).unwrap();
+            prepare_upscaler(&mut image, preset, true).unwrap();
             assert_eq!(*field::<8>(&mut image, RENDERER_SELECTION).unwrap(), [0xb8, 7, 0, 0, 0, 0x90, 0x90, 0x90]);
             assert_eq!(field::<14>(&mut image, UPSCALER_SIZING).unwrap()[1], preset.mode());
             let disp = i32::from_le_bytes(*field::<4>(&mut image, SCALED_LOAD + 4).unwrap());
             let loaded = (SCALED_LOAD + 8).wrapping_add_signed(disp);
             assert_eq!(f32::from_le_bytes(*field::<4>(&mut image, loaded).unwrap()), preset.render_scale());
             assert_eq!(*field::<4>(&mut image, UPSCALER_SCALE).unwrap(), (2.0f32 / 3.0).to_le_bytes());
-            assert!(prepare_upscaler(&mut image, preset).is_err());
+            assert!(prepare_upscaler(&mut image, preset, true).is_err());
         }
     }
 
@@ -376,11 +376,11 @@ mod tests {
         let bytes = std::fs::read(path).unwrap();
         // Series X: the Series S size stays stock.
         let mut image = jaxe_loader::prepare(&bytes).unwrap();
-        prepare(&mut image, false, false).unwrap();
+        prepare(&mut image, false, false, true).unwrap();
         assert_eq!(*field::<5>(&mut image, UI_POOL_S).unwrap(), [0xb8, 0, 0, 0x20, 5]);
         // Series S: both sizes are the 1440p one.
         let mut image = jaxe_loader::prepare(&bytes).unwrap();
-        prepare(&mut image, false, true).unwrap();
+        prepare(&mut image, false, true, true).unwrap();
         let x = *field::<5>(&mut image, UI_POOL).unwrap();
         let s = *field::<5>(&mut image, UI_POOL_S).unwrap();
         assert_eq!((s[0], &s[1..]), (0xb8, &x[1..]));
@@ -395,7 +395,7 @@ mod tests {
         let bytes = std::fs::read(path).unwrap();
         for (render_1080p, scene) in [(false, (2560, 1440)), (true, (1920, 1080))] {
             let mut image = jaxe_loader::prepare(&bytes).unwrap();
-            assert_eq!(prepare(&mut image, render_1080p, false).unwrap(), scene);
+            assert_eq!(prepare(&mut image, render_1080p, false, true).unwrap(), scene);
             assert!(same(&field::<16>(&mut image, SDR_MODE).unwrap()[..], STOCK_SDR_MODE));
             let scale = f32::from_le_bytes(*field::<4>(&mut image, TEMPORAL_SCALE).unwrap());
             assert_eq!((width() as f32 * scale) as u32, scene.0);
@@ -410,7 +410,7 @@ mod tests {
             let back = i32::from_le_bytes(code[code.len() - 4..].try_into().unwrap());
             assert_eq!((SETTINGS_CAVE + code.len() as u32).wrapping_add_signed(back), SETTINGS_COPY + SETTINGS_COPY_LEN as u32);
             // Patched once, the image is no longer the stock one: refused.
-            assert!(prepare(&mut image, render_1080p, false).is_err());
+            assert!(prepare(&mut image, render_1080p, false, true).is_err());
         }
     }
 

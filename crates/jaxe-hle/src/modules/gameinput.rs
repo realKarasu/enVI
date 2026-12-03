@@ -285,6 +285,11 @@ trait Source: Send {
     fn mouse_pad(&mut self, _active: bool) -> PadState {
         PadState::default()
     }
+    /// Whether a mod's in-game menu is on screen (Viper's mod bus, see
+    /// `host::Bus`): the keyboard then belongs to the menu.
+    fn mod_menu_open(&mut self) -> bool {
+        false
+    }
 }
 
 fn fallback(keys: &[KeyState]) -> PadState {
@@ -547,6 +552,9 @@ struct State {
     /// PC keyboard and mouse: whether the player is taken to be in a vehicle
     /// ([`in_car`]), and whether F was down at the last poll.
     car: (bool, bool),
+    /// Whether a mod's menu had the keyboard at the last poll, and the keys
+    /// held while it did: those stay off the stand-in pad until let go.
+    menu: (bool, Vec<u8>),
 }
 
 /// A pad input named in `JAXE_CAR_AIM` / `JAXE_CAR_FIRE`: a button
@@ -674,6 +682,7 @@ impl Hub {
                 pending: Vec::new(),
                 running: Vec::new(),
                 car: (false, false),
+                menu: (false, Vec::new()),
             }),
             returned: Condvar::new(),
         }));
@@ -706,17 +715,18 @@ impl Hub {
 
     /// Reads the host once; device callbacks run on the calling thread.
     fn poll(&self) {
-        let (pads, keys, mouse) = {
+        let (pads, keys, mouse, menu) = {
             let mut source = lock(&self.source);
             let pads: [_; PADS] = std::array::from_fn(|slot| source.pad(slot));
             let keys = source.keys();
             let stand_in_active = self.one_pad || pads.iter().all(Option::is_none);
             let mouse = source.mouse_pad(stand_in_active);
-            (pads, keys, mouse)
+            let menu = source.mod_menu_open();
+            (pads, keys, mouse, menu)
         };
         let events = self
             .state()
-            .poll(&self.devices, self.one_pad, pads, keys, mouse);
+            .poll(&self.devices, self.one_pad, pads, keys, mouse, menu);
         self.deliver(events);
     }
 
@@ -763,18 +773,41 @@ impl State {
         pads: [Option<PadState>; PADS],
         keys: Vec<KeyState>,
         mouse: PadState,
+        menu: bool,
     ) -> Vec<Event> {
         let now = now();
         let mut events = std::mem::take(&mut self.pending);
-        let stand_in = if pc_kbm() {
-            let (pad, mouse, car) = in_car(&keys, mouse, self.car);
-            if car.0 != self.car.0 {
-                tracing::info!(in_vehicle = car.0, "keyboard: F, vehicle keys {}", if car.0 { "on" } else { "off" });
+        // A mod's menu reads the keyboard device itself: the keys still reach
+        // it, but no longer push the stand-in pad, so the arrows and Enter
+        // move the menu and not the player. A key held when the menu closes
+        // (the Enter or Backspace that closed it) stays off until let go.
+        if menu != self.menu.0 {
+            tracing::info!(open = menu, "mod menu: keyboard {}", if menu { "to the menu" } else { "back to the pad" });
+        }
+        self.menu.0 = menu;
+        self.menu.1.retain(|vk| keys.iter().any(|k| k.virtual_key == *vk));
+        if menu {
+            for k in &keys {
+                if !self.menu.1.contains(&k.virtual_key) {
+                    self.menu.1.push(k.virtual_key);
+                }
             }
-            self.car = car;
-            merged(pad, mouse)
+        }
+        let stand_in = if menu {
+            PadState::default()
         } else {
-            merged(fallback(&keys), mouse)
+            let pad_keys: Vec<KeyState> =
+                keys.iter().filter(|k| !self.menu.1.contains(&k.virtual_key)).copied().collect();
+            if pc_kbm() {
+                let (pad, mouse, car) = in_car(&pad_keys, mouse, self.car);
+                if car.0 != self.car.0 {
+                    tracing::info!(in_vehicle = car.0, "keyboard: F, vehicle keys {}", if car.0 { "on" } else { "off" });
+                }
+                self.car = car;
+                merged(pad, mouse)
+            } else {
+                merged(fallback(&pad_keys), mouse)
+            }
         };
         let (mut stand_in, mut pads) = (stand_in, pads);
         if let Some(x) = look_right() {
@@ -1418,6 +1451,10 @@ mod host {
     use std::time::{Duration, Instant};
 
     use windows_sys::Win32::Foundation::{HWND, POINT};
+    use windows_sys::Win32::System::Memory::{
+        MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE,
+        PAGE_GUARD, PAGE_NOACCESS, PAGE_READONLY, PAGE_READWRITE, VirtualQuery,
+    };
     use windows_sys::Win32::System::Threading::GetCurrentProcessId;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         GetAsyncKeyState, MAPVK_VK_TO_VSC_EX, MapVirtualKeyW,
@@ -1474,8 +1511,129 @@ mod host {
         }
     }
 
+    /// Viper's mod bus (`viper-rt`, `bus.rs`): a block the first mod to start
+    /// commits at the first free one of these addresses, never freed.
+    const BUS_AT: [usize; 4] = [0x5649_5000_0000, 0x5649_6000_0000, 0x5649_7000_0000, 0x5649_8000_0000];
+    /// Header: magic (u64 at 0), layout version (u32 at 8), ready (u32 at
+    /// 24), and one bit per mod slot whose menu is open (u64 at 40).
+    const BUS_MAGIC: u64 = u64::from_le_bytes(*b"VIPRBUS1");
+    const BUS_VERSION: u32 = 1;
+    const BUS_HEADER: usize = 64;
+    const BUS_MENUS_OPEN: usize = 40;
+    /// No bus yet (no mod, or none started): look again this often.
+    const BUS_RECHECK: Duration = Duration::from_secs(1);
+
+    /// Whether `[at, at + BUS_HEADER)` is committed, readable memory.
+    fn readable(at: usize) -> bool {
+        let mut info = MEMORY_BASIC_INFORMATION::default();
+        // SAFETY: a query; room for the answer.
+        let n = unsafe { VirtualQuery(at as *const c_void, &mut info, size_of::<MEMORY_BASIC_INFORMATION>()) };
+        let base = info.BaseAddress as usize;
+        let read = PAGE_READONLY | PAGE_READWRITE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE;
+        n != 0
+            && info.State == MEM_COMMIT
+            && info.Protect & (PAGE_GUARD | PAGE_NOACCESS) == 0
+            && info.Protect & read != 0
+            && base <= at
+            && base + info.RegionSize >= at + BUS_HEADER
+    }
+
+    #[derive(Default)]
+    struct Bus {
+        at: Option<usize>,
+        look_after: Option<Instant>,
+    }
+
+    impl Bus {
+        fn find() -> Option<usize> {
+            BUS_AT.into_iter().find(|&at| {
+                // SAFETY: committed and readable (checked first), aligned.
+                readable(at) && unsafe {
+                    let p = at as *const u8;
+                    p.cast::<u64>().read_volatile() == BUS_MAGIC
+                        && p.add(8).cast::<u32>().read_volatile() == BUS_VERSION
+                        && p.add(24).cast::<u32>().read_volatile() == 1
+                }
+            })
+        }
+
+        /// Whether any mod has its menu open. Mods built without the bit
+        /// leave it 0: their menu then shares the keyboard with the pad.
+        fn menu_open(&mut self) -> bool {
+            if self.at.is_none() {
+                let now = Instant::now();
+                if self.look_after.is_some_and(|t| now < t) {
+                    return false;
+                }
+                self.look_after = Some(now + BUS_RECHECK);
+                self.at = Self::find();
+                if let Some(at) = self.at {
+                    tracing::info!(at = format_args!("{at:#x}"), "mod bus found");
+                }
+            }
+            let Some(at) = self.at else { return false };
+            if !readable(at) {
+                self.at = None;
+                return false;
+            }
+            // SAFETY: committed and readable (just checked), 8-aligned; the
+            // mods change it with atomic or / and.
+            unsafe { &*((at + BUS_MENUS_OPEN) as *const AtomicU64) }.load(Ordering::Acquire) != 0
+        }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn the_bus_is_found_and_its_menu_bit_read() {
+        use windows_sys::Win32::System::Memory::{MEM_RELEASE, MEM_RESERVE, VirtualAlloc, VirtualFree};
+        let mut bus = Bus::default();
+        // No block anywhere: nothing, and no new look for a while.
+        if Bus::find().is_some() {
+            return; // something else holds the address; nothing to test here
+        }
+        assert!(!bus.menu_open());
+        assert!(bus.look_after.is_some());
+
+        let at = BUS_AT[0];
+        // SAFETY: a fresh block at a free address, ours alone, freed below.
+        let p = unsafe {
+            VirtualAlloc(at as *const c_void, 1 << 16, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)
+        } as *mut u8;
+        if p.is_null() {
+            return; // address taken in this test process
+        }
+        let header = |magic: u64, ready: u32, menus: u64| {
+            // SAFETY: inside the committed block.
+            unsafe {
+                p.cast::<u64>().write_volatile(magic);
+                p.add(8).cast::<u32>().write_volatile(BUS_VERSION);
+                p.add(24).cast::<u32>().write_volatile(ready);
+                p.add(BUS_MENUS_OPEN).cast::<u64>().write_volatile(menus);
+            }
+        };
+        header(0, 1, 1);
+        bus.look_after = None;
+        assert!(!bus.menu_open(), "no magic, no bus");
+        header(BUS_MAGIC, 0, 1);
+        bus.look_after = None;
+        assert!(!bus.menu_open(), "not ready yet");
+        header(BUS_MAGIC, 1, 0);
+        bus.look_after = None;
+        assert!(!bus.menu_open());
+        assert_eq!(bus.at, Some(at));
+        header(BUS_MAGIC, 1, 1 << 5);
+        assert!(bus.menu_open());
+        header(BUS_MAGIC, 1, 0);
+        assert!(!bus.menu_open());
+        // SAFETY: allocated above, nothing points into it any more.
+        unsafe { VirtualFree(p.cast(), 0, MEM_RELEASE) };
+        assert!(!bus.menu_open(), "freed: forgotten, not read");
+        assert_eq!(bus.at, None);
+    }
+
     #[derive(Default)]
     pub(super) struct Host {
+        bus: Bus,
         empty_until: [Option<Instant>; PADS],
         mouse_locked: bool,
         just_locked: bool,
@@ -1579,6 +1737,10 @@ mod host {
             };
             // SAFETY: a valid vibration; an empty slot just fails.
             unsafe { XInputSetState(slot as u32, &speeds) };
+        }
+
+        fn mod_menu_open(&mut self) -> bool {
+            self.bus.menu_open()
         }
 
         fn mouse_pad(&mut self, active: bool) -> PadState {
@@ -1848,6 +2010,7 @@ mod tests {
         mouse: PadState,
         mouse_active_log: Vec<bool>,
         rumble: Vec<(usize, u16, u16)>,
+        menu: bool,
     }
 
     struct Fake(Arc<Mutex<FakeHost>>);
@@ -1870,6 +2033,9 @@ mod tests {
             } else {
                 PadState::default()
             }
+        }
+        fn mod_menu_open(&mut self) -> bool {
+            self.0.lock().unwrap().menu
         }
     }
 
@@ -2097,6 +2263,51 @@ mod tests {
         release(r);
         // A keyboard reading is no gamepad reading.
         assert_eq!(current(hub, GAMEPAD_KIND, KEYBOARD), Err(READING_NOT_FOUND));
+    }
+
+    #[test]
+    fn a_mod_menu_takes_the_keyboard_off_the_pad() {
+        let (hub, host) = fake_with(true);
+        let stand_in = || {
+            let r = current(hub, GAMEPAD_KIND, FALLBACK).unwrap();
+            let p = pad(r);
+            release(r);
+            p
+        };
+        let key_count = || {
+            let r = current(hub, KEYBOARD_KIND, KEYBOARD).unwrap();
+            let n = slot::<extern "system" fn(*const Reading) -> u32, _>(r, 0x70)(r);
+            release(r);
+            n
+        };
+
+        // Menu open: arrows and Enter reach the keyboard, not the pad; a
+        // real pad still does.
+        {
+            let mut h = host.lock().unwrap();
+            h.menu = true;
+            h.keys = vec![key(0x28), key(0x0D)];
+            h.pads[0] = Some(PadState { buttons: X, ..Default::default() });
+        }
+        hub.poll();
+        assert_eq!(stand_in(), PadState { buttons: X, ..Default::default() });
+        assert_eq!(key_count(), 2);
+
+        // Closed with Enter still down: Enter stays off the pad until let go,
+        // a key pressed after it is the pad's again.
+        {
+            let mut h = host.lock().unwrap();
+            h.menu = false;
+            h.pads[0] = None;
+            h.keys = vec![key(0x0D), key(b'W')];
+        }
+        hub.poll();
+        assert_eq!(stand_in(), PadState { left_y: 1.0, ..Default::default() });
+        host.lock().unwrap().keys = vec![key(b'W')];
+        hub.poll();
+        host.lock().unwrap().keys = vec![key(0x0D), key(b'W')];
+        hub.poll();
+        assert_eq!(stand_in(), PadState { buttons: A, left_y: 1.0, ..Default::default() });
     }
 
     #[test]

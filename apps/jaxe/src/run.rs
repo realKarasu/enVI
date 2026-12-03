@@ -178,10 +178,11 @@ pub fn run(
     // A 1440p output made by the title's own settings (`native_1440p`): the legacy UI flag and size kept as
     // Series S has them, so the HUD, minimap and pause map are laid out as on the console and scaled onto the
     // 1440p targets. Not with the resolution mod, which sizes the output itself.
+    let retail = fsr_4k::is_retail_build(hash.as_str(), exe);
     let native = !ultrawide_mod() && std::env::var("JAXE_NATIVE_1440P").as_deref() == Ok("1");
     let image = if native {
         let series_s = matches!(console, Console::SeriesS);
-        native_1440p::prepare(&mut prepared, false, series_s)?;
+        native_1440p::prepare(&mut prepared, false, series_s, retail)?;
         // SAFETY: nothing else runs yet; the title and the renderer read these later. The display mode stays
         // the stock 3840x2160 (as on Series S): the output is 1440p from the title's own settings.
         unsafe {
@@ -200,7 +201,7 @@ pub fn run(
         let s = if series_s { "-s" } else { "" };
         let name = match fsr {
             Some(preset) => {
-                native_1440p::prepare_upscaler(&mut prepared, preset)?;
+                native_1440p::prepare_upscaler(&mut prepared, preset, retail)?;
                 println!("display        {w}x{h} SDR, scene at {} of it through the title's FidelityFX path ({})", preset.render_scale(), preset.name());
                 format!("images/native-{w}x{h}-fsr-{}-sdr{s}", preset.name())
             }
@@ -214,7 +215,7 @@ pub fn run(
     } else if let Some(preset) = fsr {
         // On Series S the title keeps its 1080p output: the preset is then the PC FSR's quality at that size
         // (performance: 960x540 to 1920x1080), which runs (2026-12-03, beach save, camera turning).
-        fsr_4k::prepare_fsr_4k(&mut prepared, preset, !ultrawide_mod())?;
+        fsr_4k::prepare_fsr_4k(&mut prepared, preset, !ultrawide_mod(), retail)?;
         let dir = cfg.fidelityfx_dir.as_deref().context(
             "FSR 4K requires amd_fidelityfx_upscaler_dx12.dll. Set JAXE_FIDELITYFX_DIR or [paths].fidelityfx_dir to its folder.",
         )?;

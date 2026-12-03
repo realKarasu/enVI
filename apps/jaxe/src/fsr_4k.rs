@@ -66,6 +66,20 @@ impl FsrPreset {
     }
 }
 
+/// Whether the image hashed `hash` is the retail build, or a copy the Viper mod loader made of it:
+/// `<game>.viper` beside the untouched `<game>.exe`, with the mods' imports added and the code left
+/// where it was. The byte checks in [`prepare_fsr_4k`] and `native_1440p` still guard every patched place.
+pub(super) fn is_retail_build(hash: &str, exe: &std::path::Path) -> bool {
+    if hash == RETAIL_BUILD {
+        return true;
+    }
+    if !exe.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("viper")) {
+        return false;
+    }
+    std::fs::read(exe.with_extension("exe"))
+        .is_ok_and(|original| blake3::hash(&original).to_hex().as_str() == RETAIL_BUILD)
+}
+
 /// The renderer selection (+0x7e9421): `mov eax, 6 ; cmovne eax, ecx` becomes `mov eax, 7` and nops.
 pub(super) const PICKER_AT: usize = 0x007e_9421;
 pub(super) const PICKER_FSR: [u8; 8] = [0xb8, 7, 0, 0, 0, 0x90, 0x90, 0x90];
@@ -73,11 +87,14 @@ pub(super) const PICKER_FSR: [u8; 8] = [0xb8, 7, 0, 0, 0, 0x90, 0x90, 0x90];
 /// `picker`: also select FidelityFX in the image. Without it ([`PICKER_FSR`] is written into the
 /// mapped image later, by the caller): the ultrawide mod checks the stock bytes there before it
 /// patches the output size, and patches nothing if they differ.
-pub(super) fn prepare_fsr_4k(image: &mut PreparedImage, preset: FsrPreset, picker: bool) -> Result<()> {
-    ensure!(
-        image.original_hash.to_hex().as_str() == RETAIL_BUILD,
-        "FSR at 4K is unavailable for this retail game build"
-    );
+/// `retail`: from [`is_retail_build`].
+pub(super) fn prepare_fsr_4k(
+    image: &mut PreparedImage,
+    preset: FsrPreset,
+    picker: bool,
+    retail: bool,
+) -> Result<()> {
+    ensure!(retail, "FSR at 4K is unavailable for this retail game build");
     ensure!(
         *field::<16>(image, SDR_MODE)? == STOCK_SDR_MODE,
         "Unexpected Series X SDR mode"
@@ -181,7 +198,7 @@ mod tests {
             let mut image = jaxe_loader::prepare(&bytes).unwrap();
             let scanout = *field::<5>(&mut image, 0x0247_ad4a).unwrap();
             let settings = *field::<8>(&mut image, 0x0580_48d4).unwrap();
-            prepare_fsr_4k(&mut image, preset, true).unwrap();
+            prepare_fsr_4k(&mut image, preset, true, true).unwrap();
             assert_eq!(*field::<16>(&mut image, SDR_MODE).unwrap(), STOCK_SDR_MODE);
             assert_eq!(*field::<5>(&mut image, 0x0247_ad4a).unwrap(), scanout);
             assert_eq!(*field::<8>(&mut image, 0x0580_48d4).unwrap(), settings);

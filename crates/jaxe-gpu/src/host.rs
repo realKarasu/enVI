@@ -4500,10 +4500,38 @@ fn late_threads() {
 /// as waiting for the card. The caller may hold the submission lock: the
 /// thread that lands flights never takes it.
 fn relay_wait(why: usize, done: impl Fn(&Line) -> bool) {
+    relay_wait_within(why, done, None);
+}
+
+/// Threads inside [`relay_wait`] now, by `why` (as [`LATE_WAITED`]).
+static RELAY_WAITING: [std::sync::atomic::AtomicU64; 11] = [const { std::sync::atomic::AtomicU64::new(0) }; 11];
+/// What the thread that lands flights does ([`relay_worker`]): 0 waits for a
+/// flight, 1 waits for the card (target in [`RELAY_TARGET`]), 2 lands; and
+/// since when ([`crate::queue::stall_clock`]).
+static RELAY_DOING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static RELAY_SINCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static RELAY_TARGET: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn relay_doing(what: u64) {
+    RELAY_DOING.store(what, Ordering::Relaxed);
+    RELAY_SINCE.store(crate::queue::stall_clock(), Ordering::Relaxed);
+}
+
+/// [`relay_wait`], given up after `within`: whether `done` said so.
+fn relay_wait_within(why: usize, done: impl Fn(&Line) -> bool, within: Option<std::time::Duration>) -> bool {
     let mut line = line();
     if done(&line) {
-        return;
+        return true;
     }
+    let slot = why.min(10);
+    RELAY_WAITING[slot].fetch_add(1, Ordering::Relaxed);
+    struct Out(usize);
+    impl Drop for Out {
+        fn drop(&mut self) {
+            RELAY_WAITING[self.0].fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+    let _out = Out(slot);
     LATE_STATS[1].fetch_add(1, Ordering::Relaxed);
     LATE_STATS[why].fetch_add(1, Ordering::Relaxed);
     let was_working = working(false);
@@ -4517,8 +4545,18 @@ fn relay_wait(why: usize, done: impl Fn(&Line) -> bool) {
         WHY_FENCE => "waiting for landings: a blocking fence wait",
         _ => "waiting for landings: another reason",
     });
+    let mut met = true;
     while !done(&line) {
-        line = LINE_LANDED.wait(line).unwrap_or_else(|e| e.into_inner());
+        match within {
+            None => line = LINE_LANDED.wait(line).unwrap_or_else(|e| e.into_inner()),
+            Some(within) => {
+                let Some(left) = within.checked_sub(waiting.elapsed()).filter(|d| !d.is_zero()) else {
+                    met = false;
+                    break;
+                };
+                line = LINE_LANDED.wait_timeout(line, left).unwrap_or_else(|e| e.into_inner()).0;
+            }
+        }
     }
     drop(line);
     stood(waiting);
@@ -4529,6 +4567,98 @@ fn relay_wait(why: usize, done: impl Fn(&Line) -> bool) {
     SUBMISSION_US[1].fetch_add(us, Ordering::Relaxed);
     #[cfg(feature = "diagnostics")]
     blamed(why, us);
+    met
+}
+
+/// [`late_met`] for the thread that sends what is in the submission line
+/// (`crate::queue::behind`): the wait for landings is given up after
+/// `within`, as not met, so that the thread can look at the line again (and
+/// see that it stands still, `JAXE_STALL_FORCE_MS`).
+pub(crate) fn late_met_within(wait: &crate::list::ValueWait, within: std::time::Duration) -> bool {
+    if let Some(met) = late_met_known(wait) {
+        return met;
+    }
+    if relay() {
+        let want = {
+            let l = line();
+            if l.line.is_empty() && !l.settling {
+                return wait.met();
+            }
+            l.seq
+        };
+        if !relay_wait_within(WHY_VALUE, |l| l.landed_seq >= want || (l.line.is_empty() && !l.settling), Some(within)) {
+            return false;
+        }
+    } else {
+        settle_now(WHY_VALUE);
+    }
+    wait.met()
+}
+
+/// What the relay's line holds and its thread does, for a report of a
+/// submission line that stands still. Never blocks: a lock that is held is
+/// said to be.
+pub(crate) fn relay_state() -> String {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    let now = crate::queue::stall_clock();
+    let doing = match RELAY_DOING.load(Ordering::Relaxed) {
+        0 => "waits for a flight",
+        1 => "waits for the card",
+        _ => "lands flights",
+    };
+    let since = now.saturating_sub(RELAY_SINCE.load(Ordering::Relaxed));
+    let _ = write!(
+        out,
+        "relay thread {doing} for {since} ms (card target {})",
+        RELAY_TARGET.load(Ordering::Relaxed)
+    );
+    if let Some(host) = host() {
+        // SAFETY: a plain query.
+        let completed = unsafe { host.fence.GetCompletedValue() };
+        let _ = write!(out, ", host fence completed {completed}");
+    }
+    match LINE.try_lock() {
+        Ok(l) => {
+            let runs = l.line.iter().filter(|i| matches!(i, Late::Run(_))).count();
+            let writes = l.line.iter().filter(|i| matches!(i, Late::Write(..))).count();
+            let signals: Vec<(usize, u64)> = l
+                .line
+                .iter()
+                .filter_map(|i| match i {
+                    Late::Signal(f, v, _) => Some((*f, *v)),
+                    _ => None,
+                })
+                .take(8)
+                .collect();
+            let first = l.line.iter().find_map(|i| match i {
+                Late::Run(f) => Some(f.fence),
+                _ => None,
+            });
+            let _ = write!(
+                out,
+                "; line: {} items ({runs} flights, first fence {first:?}, {writes} writes, signals {signals:x?}), {} lists, target {}, settling {}, seq {} landed {}, in hand {}",
+                l.line.len(),
+                l.lists,
+                l.target,
+                l.settling,
+                l.seq,
+                l.landed_seq,
+                l.in_hand.len()
+            );
+        }
+        Err(_) => out.push_str("; line: its lock is held"),
+    }
+    let waiting: Vec<String> = RELAY_WAITING
+        .iter()
+        .enumerate()
+        .filter_map(|(why, n)| {
+            let n = n.load(Ordering::Relaxed);
+            (n > 0).then(|| format!("why {why}: {n}"))
+        })
+        .collect();
+    let _ = write!(out, "; threads waiting for landings: [{}]", waiting.join(", "));
+    out
 }
 
 /// What the thread that lands flights fetches card copies' pieces with
@@ -4570,6 +4700,7 @@ fn relay_worker() {
     };
     let mut fetch: Option<RelayFetch> = None;
     loop {
+        relay_doing(0);
         let next = {
             let mut line = line();
             loop {
@@ -4609,11 +4740,14 @@ fn relay_worker() {
         };
         match next {
             Ok(items) => {
+                relay_doing(2);
                 let _p2_rl = crate::phase2_prof::span(crate::phase2_prof::t::RL_LAND_TOTAL);
                 host.relay_land(items, &mut fetch);
                 crate::phase2_prof::flush_tls();
             }
             Err(target) => {
+                RELAY_TARGET.store(target, Ordering::Relaxed);
+                relay_doing(1);
                 let _p2_rw = crate::phase2_prof::span(crate::phase2_prof::t::RL_WAIT_CARD);
                 let waiting = std::time::Instant::now();
                 #[cfg(feature = "diagnostics")]
@@ -11626,19 +11760,29 @@ impl Meter {
         if !update_caption {
             return;
         }
+        // JAXE_WINDOW_NAME replaces the window's own text (and our name
+        // after it) with a name of the player's choosing.
+        let name = std::env::var("JAXE_WINDOW_NAME").ok().filter(|n| !n.trim().is_empty());
         if self.caption.is_none() {
-            // The window's own text, read without a message.
-            let mut buffer = vec![0u16; 512];
-            // SAFETY: a window handle and a buffer of that length.
-            let n = unsafe { InternalGetWindowText(hwnd, &mut buffer) };
-            buffer.truncate(n.max(0) as usize);
+            let buffer = match &name {
+                Some(name) => name.trim().encode_utf16().collect(),
+                None => {
+                    // The window's own text, read without a message.
+                    let mut buffer = vec![0u16; 512];
+                    // SAFETY: a window handle and a buffer of that length.
+                    let n = unsafe { InternalGetWindowText(hwnd, &mut buffer) };
+                    buffer.truncate(n.max(0) as usize);
+                    buffer
+                }
+            };
             self.caption = Some(buffer);
         }
         let Some(caption) = &self.caption else { return };
+        let ours = if name.is_some() { "" } else { "jaxe " };
         let text = if crate::framegen::active() {
-            format!(" | jaxe {fps:.0} native / {:.0} FG {ms:.1} ms/frame {draws:.0} draws/frame", fps * 2.0)
+            format!(" | {ours}{fps:.0} native / {:.0} FG {ms:.1} ms/frame {draws:.0} draws/frame", fps * 2.0)
         } else {
-            format!(" | jaxe {fps:.0} native {ms:.1} ms/frame {draws:.0} draws/frame")
+            format!(" | {ours}{fps:.0} native {ms:.1} ms/frame {draws:.0} draws/frame")
         };
         let mut text: Vec<u16> = caption.iter().copied().chain(text.encode_utf16()).collect();
         text.push(0);
@@ -11652,11 +11796,35 @@ impl Meter {
             let _ = std::thread::Builder::new()
                 .name("jaxe-caption".into())
                 .spawn(|| {
+                    // JAXE_WINDOW_ICON: an .ico file shown on the window,
+                    // the taskbar and Alt+Tab, set once per window.
+                    let icon: Option<Vec<u16>> = std::env::var("JAXE_WINDOW_ICON")
+                        .ok()
+                        .filter(|p| !p.trim().is_empty())
+                        .map(|p| p.trim().encode_utf16().chain(std::iter::once(0)).collect());
+                    let mut iconed = 0usize;
                     loop {
                         let next = PENDING.lock().unwrap_or_else(|e| e.into_inner()).take();
                         match next {
                             // SAFETY: a window handle and a NUL-terminated text.
                             Some((hwnd, text)) => unsafe {
+                                if let Some(path) = icon.as_ref().filter(|_| iconed != hwnd) {
+                                    iconed = hwnd;
+                                    for (which, size) in [(ICON_BIG, 0), (ICON_SMALL, 16)] {
+                                        let flags = if size == 0 { LR_LOADFROMFILE | LR_DEFAULTSIZE } else { LR_LOADFROMFILE };
+                                        match LoadImageW(None, PCWSTR(path.as_ptr()), IMAGE_ICON, size, size, flags) {
+                                            Ok(image) => {
+                                                let _ = SendMessageW(
+                                                    HWND(hwnd as *mut _),
+                                                    WM_SETICON,
+                                                    Some(WPARAM(which as usize)),
+                                                    Some(LPARAM(image.0 as isize)),
+                                                );
+                                            }
+                                            Err(e) => tracing::warn!("the window icon (JAXE_WINDOW_ICON) did not load: {e}"),
+                                        }
+                                    }
+                                }
                                 let _ = SetWindowTextW(HWND(hwnd as *mut _), PCWSTR(text.as_ptr()));
                             },
                             None => std::thread::sleep(std::time::Duration::from_millis(100)),
