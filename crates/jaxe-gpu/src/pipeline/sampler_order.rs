@@ -150,6 +150,22 @@ struct Order {
 
 static ORDER: Mutex<Option<Order>> = Mutex::new(None);
 
+/// Where a process without a pipeline library (`jaxe warm`'s workers) reads
+/// the list from. It only reads it: samplers it meets that are not listed
+/// take places after the listed ones in this process alone, and the file is
+/// left to the runs (ten workers appending at once would interleave lines).
+static READ_ONLY: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// `jaxe warm`: the list in `dir` gives the places, as in a run. Without it
+/// each worker gave places in the order its own pipelines met samplers, so
+/// what it compiled was not what a run asks the driver's cache for: compute
+/// pipelines with 6 to 8 static samplers still took 1.3 to 2.8 s each in the
+/// run after a full warm (run 20261203-103042, 12 of them, and the title's
+/// watchdog ended it at 34 s).
+pub fn read_list_from(dir: PathBuf) {
+    let _ = READ_ONLY.set(dir);
+}
+
 /// Samplers added to the list in this run.
 pub(crate) static NEW: AtomicU64 = AtomicU64::new(0);
 
@@ -187,7 +203,8 @@ impl Order {
     fn begin(device: &ID3D12Device) -> Order {
         let began = std::time::Instant::now();
         let file = super::library::folder().map(|d| d.join(FILE));
-        let text = file.as_ref().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
+        let read = file.clone().or_else(|| READ_ONLY.get().map(|d| d.join(FILE)));
+        let text = read.as_ref().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
         let mut order = Order { listed: Listed::of(&text), kept: Vec::new(), file, over: 0 };
         let mut refused = 0u32;
         for k in &order.listed.order {
