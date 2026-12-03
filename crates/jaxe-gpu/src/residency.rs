@@ -151,7 +151,7 @@ pub(crate) fn sim_budgets() -> [u64; 2] {
 /// whatever is let go (the page file grows on demand), and most of this
 /// process's commit is the card's own memory, not resident (#333): the
 /// commit lines turned pressure on once in every run and never off.
-fn physical_only() -> bool {
+pub(crate) fn physical_only() -> bool {
     static ON: crate::live::Cached = crate::live::Cached::new();
     ON.get_bool(|| crate::live::var("JAXE_PRESSURE_PHYSICAL").is_some_and(|v| v == "1"))
 }

@@ -281,7 +281,29 @@ static FUTILE_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
 
 static IN_EMERGENCY: AtomicBool = AtomicBool::new(false);
 static CACHED_COMMIT_BYTES: AtomicU64 = AtomicU64::new(u64::MAX);
+static CACHED_PHYSICAL_BYTES: AtomicU64 = AtomicU64::new(u64::MAX);
 static CACHED_SHARED_PCT: AtomicU32 = AtomicU32::new(0);
+
+/// [`classify_pressure`] with `JAXE_PRESSURE_PHYSICAL=1`: free physical
+/// memory decides, and commit only near its true end. On AMD the driver
+/// keeps every command allocator's memory for the process, write-combined
+/// and committed but mostly never touched (`alloc_cap::tests::probe_reuse`:
+/// a release gives it to the driver's pool, never back to Windows), and a
+/// page file that grows on demand is counted at its present size: run
+/// 20261203-121815 had 11.4 GB of it, 3 GB touched, commit headroom at 0.6
+/// to 1.5 GB from the world's load on with 1.5 to 2.6 GB of RAM free, and
+/// so was in emergency (or elevated) pressure to the end: lists recorded on
+/// one or two threads and 272 pool trims, 5 to 10 fps.
+fn classify_pressure_physical(physical_bytes: u64, commit_bytes: u64, shared_pct: u32) -> u8 {
+    const MIB: u64 = 1 << 20;
+    if physical_bytes < 512 * MIB || commit_bytes < 256 * MIB || shared_pct >= 88 {
+        2
+    } else if physical_bytes < 1024 * MIB || commit_bytes < 768 * MIB || shared_pct >= 80 {
+        1
+    } else {
+        0
+    }
+}
 static LAST_PRESSURE_SAMPLE_MS: AtomicU64 = AtomicU64::new(0);
 
 fn classify_pressure(commit_bytes: u64, shared_budget: u64, shared_used: u64) -> u8 {
@@ -311,6 +333,11 @@ fn sample_pressure(force: bool) -> (u64, u32) {
         if let Some(commit) = available_commit_bytes() {
             CACHED_COMMIT_BYTES.store(commit, Ordering::Relaxed);
         }
+        if crate::residency::physical_only()
+            && let Some(physical) = available_physical_ram()
+        {
+            CACHED_PHYSICAL_BYTES.store(physical, Ordering::Relaxed);
+        }
         if let Some([_, _, s_budget, s_used]) = host().and_then(|h| h.video_memory())
             && s_budget > 0
         {
@@ -329,6 +356,9 @@ pub(crate) fn current_pressure_level() -> u8 {
         return 2;
     }
     let (commit, shared_pct) = sample_pressure(false);
+    if crate::residency::physical_only() {
+        return classify_pressure_physical(CACHED_PHYSICAL_BYTES.load(Ordering::Relaxed), commit, shared_pct);
+    }
     let futile = now_ms() < FUTILE_UNTIL_MS.load(Ordering::Relaxed);
     soften_futile(classify_pressure(commit, 100, u64::from(shared_pct)), commit, futile)
 }
@@ -13883,6 +13913,15 @@ mod batch {   // Batch::texture_due lives here; `mod tests` is already taken at 
         assert_eq!(super::classify_pressure(8 * gib, 100, 82), 1);
         assert_eq!(super::classify_pressure(2 * gib, 8 * gib, 4 * gib), 2);
         assert_eq!(super::classify_pressure(8 * gib, 100, 90), 2);
+        // Physical-only: low commit alone (the driver's untouched memory) is
+        // not pressure until its true end.
+        let mib = 1u64 << 20;
+        assert_eq!(super::classify_pressure_physical(2 * gib, 800 * mib, 36), 0);
+        assert_eq!(super::classify_pressure_physical(900 * mib, 8 * gib, 36), 1);
+        assert_eq!(super::classify_pressure_physical(2 * gib, 500 * mib, 36), 1);
+        assert_eq!(super::classify_pressure_physical(400 * mib, 8 * gib, 36), 2);
+        assert_eq!(super::classify_pressure_physical(2 * gib, 200 * mib, 36), 2);
+        assert_eq!(super::classify_pressure_physical(8 * gib, 8 * gib, 90), 2);
         // Futile reclaim: commit-only emergency above the floor is elevated.
         assert_eq!(super::soften_futile(2, 2 * gib, true), 1);
         assert_eq!(super::soften_futile(2, 2 * gib, false), 2);

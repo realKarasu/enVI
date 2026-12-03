@@ -275,4 +275,153 @@ mod tests {
             report("overall", &start, &gone);
         }
     }
+
+    /// Whether the memory a reset or a release gives up is taken again by
+    /// other allocators (the driver's pool) or new memory is committed: the
+    /// probe above shows that a release gives almost nothing back to
+    /// Windows (AMD, run 20261203-121128: 11.6 GB write-combined, 3 GB of it
+    /// touched). If a reset lets others reuse the memory, lists that wait
+    /// idle unreset hold it from everyone else.
+    /// `cargo test -p jaxe-gpu --profile diag --lib alloc_cap::tests::probe_reuse -- --ignored --nocapture`
+    #[test]
+    #[ignore = "needs a D3D12 device; prints what it measures"]
+    fn probe_reuse() {
+        use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
+        use windows::Win32::Graphics::Direct3D12::*;
+        use windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC;
+        use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_PRIVATE, MEMORY_BASIC_INFORMATION, PAGE_WRITECOMBINE, VirtualQuery};
+
+        /// Committed private write-combined bytes in the process.
+        fn combined() -> u64 {
+            let (mut at, mut sum) = (0usize, 0u64);
+            loop {
+                // SAFETY: plain data the call fills in.
+                let mut m: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+                // SAFETY: any address may be asked about.
+                if unsafe { VirtualQuery(at as *const _, &mut m, size_of::<MEMORY_BASIC_INFORMATION>()) } == 0 {
+                    return sum;
+                }
+                if m.State == MEM_COMMIT && m.Type == MEM_PRIVATE && m.Protect & PAGE_WRITECOMBINE != 0 {
+                    sum += m.RegionSize as u64;
+                }
+                at = m.BaseAddress as usize + m.RegionSize;
+            }
+        }
+        const LISTS: usize = 16;
+        const COPIES: u32 = 200_000;
+        // SAFETY: plain object creation and recording on a device of our own.
+        unsafe {
+            let mut device: Option<ID3D12Device> = None;
+            if D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device).is_err() {
+                println!("no D3D12 device");
+                return;
+            }
+            let device = device.unwrap();
+            let buffer = || -> ID3D12Resource {
+                let mut r: Option<ID3D12Resource> = None;
+                device
+                    .CreateCommittedResource(
+                        &D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
+                        D3D12_HEAP_FLAG_NONE,
+                        &D3D12_RESOURCE_DESC {
+                            Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+                            Width: 1 << 16,
+                            Height: 1,
+                            DepthOrArraySize: 1,
+                            MipLevels: 1,
+                            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                            Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+                            ..Default::default()
+                        },
+                        D3D12_RESOURCE_STATE_COMMON,
+                        None,
+                        &mut r,
+                    )
+                    .unwrap();
+                r.unwrap()
+            };
+            let (from, to) = (buffer(), buffer());
+            let group = || -> Vec<(ID3D12CommandAllocator, ID3D12GraphicsCommandList)> {
+                (0..LISTS)
+                    .map(|_| {
+                        let a: ID3D12CommandAllocator = device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT).unwrap();
+                        let l: ID3D12GraphicsCommandList = device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &a, None).unwrap();
+                        for i in 0..COPIES {
+                            let at = u64::from(i % 255) * 256;
+                            l.CopyBufferRegion(&to, at, &from, at, 256);
+                        }
+                        l.Close().unwrap();
+                        (a, l)
+                    })
+                    .collect()
+            };
+            let mb = |b: u64| b as f64 / (1 << 20) as f64;
+            let start = combined();
+            let a = group();
+            let after_a = combined();
+            println!("group A recorded: write-combined {:+.1} MB", mb(after_a - start));
+            // Reset A's allocators (lists stay, closed); then B records as much.
+            for (alloc, _) in &a {
+                alloc.Reset().unwrap();
+            }
+            let b = group();
+            let after_b = combined();
+            println!("A reset, group B recorded as much: write-combined {:+.1} MB (0 = B took A's memory)", mb(after_b - after_a));
+            // Release B; then C records as much.
+            drop(b);
+            let c = group();
+            let after_c = combined();
+            println!("B released, group C recorded as much: write-combined {:+.1} MB (0 = C took B's memory)", mb(after_c - after_b));
+            // A again, without a reset of C: does it grow?
+            drop((a, c));
+            println!("all released: write-combined {:+.1} MB since the start", mb(combined().saturating_sub(start)));
+
+            // Upload buffers (committed, mapped as jaxe maps them): does a
+            // release give their memory back to Windows, or to a pool?
+            let upload = |bytes: u64| -> ID3D12Resource {
+                let mut r: Option<ID3D12Resource> = None;
+                device
+                    .CreateCommittedResource(
+                        &D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_UPLOAD, ..Default::default() },
+                        D3D12_HEAP_FLAG_NONE,
+                        &D3D12_RESOURCE_DESC {
+                            Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+                            Width: bytes,
+                            Height: 1,
+                            DepthOrArraySize: 1,
+                            MipLevels: 1,
+                            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                            Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+                            ..Default::default()
+                        },
+                        D3D12_RESOURCE_STATE_GENERIC_READ,
+                        None,
+                        &mut r,
+                    )
+                    .unwrap();
+                let r = r.unwrap();
+                let mut data = std::ptr::null_mut();
+                r.Map(0, None, Some(&mut data)).unwrap();
+                r
+            };
+            for (n, bytes) in [(512u64, 1u64 << 20), (32, 32 << 20), (4096, 64 << 10)] {
+                let before = combined();
+                let made: Vec<_> = (0..n).map(|_| upload(bytes)).collect();
+                let after_made = combined();
+                drop(made);
+                let after_gone = combined();
+                let again: Vec<_> = (0..n).map(|_| upload(bytes)).collect();
+                let after_again = combined();
+                drop(again);
+                println!(
+                    "{n} upload buffers of {} KB: made {:+.1} MB, released {:+.1} MB, made again {:+.1} MB, released {:+.1} MB",
+                    bytes >> 10,
+                    mb(after_made) - mb(before),
+                    mb(after_gone) - mb(after_made),
+                    mb(after_again) - mb(after_gone),
+                    mb(combined()) - mb(after_again)
+                );
+            }
+        }
+    }
 }
