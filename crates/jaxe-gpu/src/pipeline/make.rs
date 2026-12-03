@@ -71,6 +71,12 @@ impl Pending {
         for s in &shaders {
             hasher.update(s.stage.as_bytes());
             hasher.update(s.hash.as_bytes());
+            // A masked twin (`Shader::masked`) has the title shader's hash: its form tells them
+            // apart (the plain key stays as it was).
+            if let Some(mask) = s.mask {
+                hasher.update(b"masked");
+                hasher.update(&mask.position_row.map_or(u64::MAX, u64::from).to_le_bytes());
+            }
         }
         if let Some(g) = &graphics {
             g.write_description(&mut HashFmt(&mut hasher));
@@ -445,6 +451,22 @@ pub(crate) enum ReadyState<'a> {
     Ready(&'a HostPipeline),
     Failed,
     Pending,
+}
+
+/// The pipeline with a pixel shader for the console's sample mask (`super::host_pipeline_masked`):
+/// the host pipeline if it is made; otherwise queued (on first use) and `None` at once, for a
+/// draw that has the title's pipeline to go out with meanwhile. (Ported from origin/main.)
+pub(crate) fn masked_for(p: &Arc<Pending>) -> Option<&HostPipeline> {
+    if !p.used.load(Ordering::Relaxed) && !p.used.swap(true, Ordering::Relaxed) {
+        super::library::note_used(&p.key);
+    }
+    match p.made.get() {
+        Some(made) => made.as_ref(),
+        None => {
+            start(p, REQUESTED);
+            None
+        }
+    }
 }
 
 /// The host pipeline state if it is made (or is made within the frame's budget);

@@ -120,12 +120,21 @@ use crate::{ShaderError, io, ir, resource, structure};
 pub use bitcode::census;
 pub use container::MESH_OUTPUT_LIMIT;
 pub use sampler::StaticSampler;
-pub use lower::{host_settings, set_host_max_wave, set_host_rdna, set_thread_max_wave};
+pub use lower::{PixelMask, host_settings, set_host_max_wave, set_host_rdna, set_thread_max_wave, with_pixel_mask};
+
+/// The row of its output signature a translated vertex or mesh program (`dxil`, as [`translate`]
+/// makes it) writes `SV_Position` in: where a pixel program translated for the console's sample
+/// mask reads the position when its own signature has none ([`PixelMask::position_row`]).
+/// `None` when it writes none, or the container does not parse. (Ported from origin/main.)
+pub fn position_row(dxil: &[u8]) -> Option<u32> {
+    let c = Container::parse(dxil).ok()?;
+    signature(c.part(FourCC::OSG1)?.data).ok()?.into_iter().find(|e| e.kind == 3)?.row
+}
 pub use rect::rect_list_gs;
 pub use shader::{
     MEMORY_FAULTS, MEMORY_PAGES, MEMORY_READ_ONLY, ROOT_CBV_SPACE, SAMPLER_SPACE, SLOT_FAULTS, SLOT_MEMORY, SLOT_STRIDES,
-    SLOT_STRIDES_BYTES, SLOT_STRIDES_COUNT, VIEW_ADDRESSES, USER_DATA_SPACE, VIEW_INTEGER, VIEW_SIGNED, VIEW_STRIDE_BITS, USER_DISPATCH_THREADS_X, USER_MEMORY_BASE, USER_ROOT_ADDRESS, USER_VIEW_ADDRESS, USER_VIEW_BIAS,
-    constants_raw, raw_views, set_raw_views, set_view_heap_limit, view_heap_limit,
+    SLOT_STRIDES_BYTES, SLOT_STRIDES_COUNT, VIEW_ADDRESSES, USER_DATA_SPACE, VIEW_INTEGER, VIEW_SIGNED, VIEW_STRIDE_BITS, USER_DISPATCH_THREADS_X, USER_MEMORY_BASE, USER_PIXEL_MASK, USER_ROOT_ADDRESS, USER_VIEW_ADDRESS, USER_VIEW_BIAS,
+    constants_raw, quad_pixels, quad_place, raw_views, set_raw_views, set_view_heap_limit, view_heap_limit,
     feedback_slot, set_texture_feedback, texture_feedback,
 };
 

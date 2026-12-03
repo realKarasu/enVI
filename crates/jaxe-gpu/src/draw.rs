@@ -554,6 +554,10 @@ struct SrvReadableEntry {
 /// What one title list has set, and what its host list was last given.
 #[derive(Default)]
 pub(crate) struct State {
+    /// The pixels of each 2x2 quad the title's sample mask keeps (`OMSetSampleMaskX`,
+    /// [`State::set_sample_mask`]), when it leaves some out: draws then take their pipeline's
+    /// masked twin (`crate::pipeline::host_pipeline_masked`). `None`: every pixel.
+    pixel_mask: Option<u32>,
     cache_gen: u64,
     direct_srv: Option<Box<[DirectSrvEntry; 256]>>,
     srv_readable: Option<Box<[SrvReadableEntry; 256]>>,
@@ -1826,6 +1830,7 @@ impl State {
         self.compute.clear();
         if self.compute.capacity() > REUSE_CAP { self.compute.shrink_to(REUSE_CAP); }
         self.vertex = Default::default();
+        self.pixel_mask = None;
         self.index = IndexView::default();
         self.targets.clear();
         if self.targets.capacity() > REUSE_CAP { self.targets.shrink_to(REUSE_CAP); }
@@ -1917,6 +1922,40 @@ impl State {
 
     pub(crate) fn set_pipeline(&mut self, pipeline: This) {
         self.pipeline = pipeline as usize;
+        // A graphics pipeline set brings its own sample mask back (the console's sample mask of
+        // `OMSetSampleMaskX` lasts until the next graphics pipeline; the title sets it again after
+        // the pipeline where it wants one). Kept across it, draws of the next pipelines lose a
+        // quarter to three quarters of their pixels in a quad pattern (origin/main's finding).
+        // A compute pipeline set leaves it.
+        if self.pixel_mask.is_some() && crate::pipeline::is_graphics(pipeline) {
+            self.pixel_mask = None;
+        }
+    }
+
+    /// `OMSetSampleMaskX(mask)`: the mask the later draws are made under, as the pixels of each
+    /// quad it keeps (`jaxe_shader::emit::quad_pixels`; a list's reset keeps every pixel).
+    pub(crate) fn set_sample_mask(&mut self, mask: u64) {
+        self.pixel_mask = jaxe_shader::emit::quad_pixels(mask);
+    }
+
+    /// The host pipeline for a graphics draw: the title's, or under a sample mask that leaves
+    /// pixels out its masked twin once that is made (the title's pipeline draws every pixel
+    /// meanwhile). (Ported from origin/main.)
+    fn graphics_pipeline<'a>(&self) -> Option<&'a HostPipeline> {
+        let p = crate::pipeline::host_pipeline(self.pipeline as This)?;
+        if self.pixel_mask.is_none() {
+            return Some(p);
+        }
+        match crate::pipeline::host_pipeline_masked(self.pipeline as This) {
+            Some(masked) => {
+                static SAID: std::sync::Once = std::sync::Once::new();
+                SAID.call_once(|| {
+                    tracing::info!("a draw under a sample mask is drawn with a pixel shader that discards the pixels the mask leaves out (JAXE_SAMPLE_MASK=0: every pixel)")
+                });
+                Some(masked)
+            }
+            None => Some(p),
+        }
     }
 
     #[inline]
@@ -2454,6 +2493,10 @@ impl State {
         if kind == USER_MEMORY_BASE {
             return memory.map_or(0, |m| m.base);
         }
+        // The pixels of each quad a masked pixel shader keeps (all four without a mask).
+        if kind == jaxe_shader::emit::USER_PIXEL_MASK {
+            return self.pixel_mask.unwrap_or(0xf);
+        }
         // All of every group, unless the dispatch says otherwise.
         if kind == jaxe_shader::emit::USER_DISPATCH_THREADS_X {
             return 0;
@@ -2583,7 +2626,7 @@ impl State {
         if crate::pipeline::is_skipped(self.pipeline as This) {
             return None;
         }
-        let p = crate::pipeline::host_pipeline(self.pipeline as This)?;
+        let p = self.graphics_pipeline()?;
         if p.compute || p.mesh != mesh {
             once!(mesh, "a draw or mesh dispatch with another kind of pipeline");
             return None;
@@ -5960,7 +6003,7 @@ impl State {
                 crate::pipeline::note_why(format!("indirect kind {kind}: {what}"));
             }
         };
-        let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This) else {
+        let Some(p) = self.graphics_pipeline() else {
             crate::pipeline::note_drop(self.pipeline as This);
             return false;
         };
@@ -7052,5 +7095,36 @@ mod record_hash_tests {
         // (One record of zeros is among the above.)
         let zeros: Vec<u64> = (2..100).map(|n| of(&vec![[0; 3]; n])).collect();
         assert!(zeros.iter().all(|h| seen.insert(*h)));
+    }
+}
+
+#[cfg(test)]
+mod sample_mask_tests {
+    use super::*;
+
+    /// `OMSetSampleMaskX` (ported from origin/main): the pixels of each quad the title's mask
+    /// keeps reach the masked pixel shader's dword (`USER_PIXEL_MASK`) by their sample 0 bits; a
+    /// mask that keeps every pixel's sample 0, and a list's reset, keep all four.
+    #[test]
+    fn the_sample_mask_reaches_the_masked_pixel_shader() {
+        let word = |s: &State| s.host_word(false, jaxe_shader::emit::USER_PIXEL_MASK, 0, 0, None);
+        let mut s = State::default();
+        assert_eq!((s.pixel_mask, word(&s)), (None, 0xf));
+        s.set_sample_mask(0x0000_ffff_ffff_0000);
+        assert_eq!((s.pixel_mask, word(&s)), (Some(0b0110), 0b0110));
+        s.set_sample_mask(0xffff_0000_0000_ffff);
+        assert_eq!((s.pixel_mask, word(&s)), (Some(0b1001), 0b1001));
+        s.set_sample_mask(0x0000_0000_0000_ffff);
+        assert_eq!(word(&s), 0b0001);
+        s.set_sample_mask(0);
+        assert_eq!((s.pixel_mask, word(&s)), (Some(0), 0));
+        s.set_sample_mask(0x0001_0001_0001_0001);
+        assert_eq!((s.pixel_mask, word(&s)), (None, 0xf));
+        s.set_sample_mask(0x0000_ffff_ffff_0000);
+        s.set_sample_mask(u64::MAX);
+        assert_eq!((s.pixel_mask, word(&s)), (None, 0xf));
+        s.set_sample_mask(0x0000_ffff_ffff_0000);
+        s.reset(std::ptr::null());
+        assert_eq!((s.pixel_mask, word(&s)), (None, 0xf));
     }
 }

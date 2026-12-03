@@ -1828,6 +1828,63 @@ extern "system" fn allocate_upload(this: This, size: u64, alignment: u64) -> *mu
 /// nothing returned.
 extern "system" fn ignored_state(_: This) {}
 
+/// Slot 142 (0x470): `OMSetSampleMaskX(u64 QuadSampleMask)`: which samples of each pixel of a
+/// 2x2 quad the draws after it may write, 16 bits a pixel (the console's `PA_SC_AA_MASK_X0Y0_X1Y0`
+/// and `_X0Y1_X1Y1`). The title fades between an object's levels of detail with it
+/// (ProjectLeonida/mandy, origin/main): the two levels are drawn with complementary masks, a
+/// pixel of each quad more every few frames. Ignored, both levels drew every pixel.
+///
+/// The host's targets have one sample, so a pixel is kept by its sample 0 bit
+/// (`jaxe_shader::emit::quad_pixels`). A host pipeline's sample mask is per sample and the
+/// same for every pixel, so a draw under a mask that leaves pixels out takes its pipeline's
+/// masked twin, whose pixel shader discards them by a dword of its root constants
+/// (`jaxe_shader::emit::USER_PIXEL_MASK`, `State::graphics_pipeline`); the twin is made on the
+/// first such draw, and the title's pipeline draws every pixel until it is there. Draws without a
+/// pixel shader (depth only) are not masked. The first mask that leaves samples out is logged,
+/// and the count of calls and of such masks at each power of two.
+///
+/// `JAXE_SAMPLE_MASK=0`: ignored, as before.
+///
+/// Ported from origin/main (itself from upstream 0938dd9, GPL-3.0-or-later): the masked pixel
+/// shader reads the position from the row the vertex or mesh shader writes it in.
+extern "system" fn sample_mask_x(this: This, mask: u64) {
+    if !sample_mask_on() {
+        return;
+    }
+    #[cfg(windows)]
+    with_state(this, |_, s| s.set_sample_mask(mask));
+    #[cfg(not(windows))]
+    let _ = this;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    static SEEN: AtomicBool = AtomicBool::new(false);
+    static CALLS: AtomicU64 = AtomicU64::new(0);
+    static PARTIAL: AtomicU64 = AtomicU64::new(0);
+    let leaves_out = jaxe_shader::emit::quad_pixels(mask).is_some();
+    let calls = CALLS.fetch_add(1, Ordering::Relaxed) + 1;
+    let partial = PARTIAL.fetch_add(u64::from(leaves_out), Ordering::Relaxed) + u64::from(leaves_out);
+    if leaves_out && !SEEN.swap(true, Ordering::Relaxed) {
+        tracing::info!(
+            mask = format_args!("{mask:#018x}"),
+            "a sample mask that leaves pixels out: draws under it discard those pixels (JAXE_SAMPLE_MASK=0: ignored)"
+        );
+    }
+    if calls.is_power_of_two() && calls >= 1024 {
+        tracing::info!(calls, partial, "OMSetSampleMaskX calls so far, and those that leave pixels out");
+    }
+}
+
+/// Whether the title's sample mask is followed ([`sample_mask_x`]); on unless
+/// `JAXE_SAMPLE_MASK=0`.
+fn sample_mask_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| sample_mask_switch(std::env::var_os("JAXE_SAMPLE_MASK").as_deref()))
+}
+
+/// [`sample_mask_on`]'s value for the switch's value. Pure, for testing.
+fn sample_mask_switch(value: Option<&std::ffi::OsStr>) -> bool {
+    value.is_none_or(|v| v != "0")
+}
+
 /// The title's draw state (decision 0007, step 3), kept for its draws or
 /// set on the host list at once. Without a host GPU these do nothing.
 #[cfg(windows)]
@@ -2597,7 +2654,7 @@ const fn newer_slot(slot: usize) -> usize {
 /// shortcut: 0x470's purpose is unknown; ignored until a title shows it
 /// matters.
 const NEWER_METHODS: [(usize, *const ()); 3] = [
-    (142, ignored_state as *const ()),
+    (142, sample_mask_x as *const ()),
     (146, barrier_groups as *const ()),
     (148, allocate_upload as *const ()),
 ];
@@ -2736,5 +2793,20 @@ mod tests {
         for object in [buffer, list, allocator] {
             assert_eq!(release(object), 0);
         }
+    }
+}
+
+#[cfg(test)]
+mod sample_mask_switch_tests {
+    use super::sample_mask_switch;
+
+    /// `JAXE_SAMPLE_MASK`: on unless `0`.
+    #[test]
+    fn the_sample_mask_is_followed_unless_switched_off() {
+        assert!(sample_mask_switch(None));
+        for on in ["1", "", "yes"] {
+            assert!(sample_mask_switch(Some(std::ffi::OsStr::new(on))), "{on:?}");
+        }
+        assert!(!sample_mask_switch(Some(std::ffi::OsStr::new("0"))));
     }
 }

@@ -103,6 +103,31 @@ pub const USER_ROOT_ADDRESS: u32 = 0x104;
 /// the group's width. Asked for by the structure builder's programs
 /// ([`crate::spill::is_spilled`]).
 pub const USER_DISPATCH_THREADS_X: u32 = 0x106;
+/// `RootType::Other` code of a user-data dword the host sets at a draw with a pixel program
+/// translated for the console's sample mask ([`super::with_pixel_mask`]): bit `i` is set when
+/// pixel `i` of each 2x2 quad is drawn, `i` = `x & 1 | (y & 1) << 1` in render-target pixels
+/// ([`quad_place`]). The console's `OMSetSampleMaskX` gives each pixel of the quad 16 sample bits;
+/// a host target of one sample keeps the pixel whose sample 0 bit is set ([`quad_pixels`]). The
+/// metadata's `slot` and `dword` are 0. (The value of origin/main, where 0x107-0x109 are taken.)
+pub const USER_PIXEL_MASK: u32 = 0x10a;
+
+/// The pixels of a 2x2 quad that the console's 64-bit sample mask (`OMSetSampleMaskX`) keeps, as
+/// [`USER_PIXEL_MASK`] holds them: bit `i` is sample 0 of pixel `i`, whose 16 samples are bits
+/// `16 * i` to `16 * i + 15` (as RDNA's `PA_SC_AA_MASK_X0Y0_X1Y0` and `_X0Y1_X1Y1` hold them, in
+/// that order: a reading not checked against a capture of the title). `None` when it keeps all
+/// four pixels: a draw without a mask, for the host. Pure. (Ported from origin/main.)
+pub fn quad_pixels(mask: u64) -> Option<u32> {
+    let pixels = (0..4).fold(0u32, |m, i| m | (((mask >> (16 * i)) & 1) as u32) << i);
+    (pixels != 0xf).then_some(pixels)
+}
+
+/// The place in its 2x2 quad of the pixel at render-target pixel `(x, y)`, as the masked pixel
+/// program finds it from `SV_Position` (whose x and y are the pixel's centre, `x + 0.5`): the
+/// bit of [`USER_PIXEL_MASK`] that keeps it. Pure: what the translated program computes, for
+/// testing.
+pub fn quad_place(x: f32, y: f32) -> u32 {
+    (x as u32 & 1) | (y as u32 & 1) << 1
+}
 
 /// `ShaderFlags` bits (metadata) and their `SFI0` feature bits.
 pub(crate) mod flags {
@@ -1094,5 +1119,40 @@ impl Shader {
             list.push(Some(self.m.md_node(ops)));
         }
         Some(self.m.md_node(list))
+    }
+}
+
+#[cfg(test)]
+mod sample_mask_tests {
+    use super::{quad_pixels, quad_place};
+
+    /// The console's sample mask by the pixels of each quad it keeps (ported from origin/main):
+    /// sample 0 of each pixel counts, complementary masks split the quad, a mask that keeps every
+    /// pixel's sample 0 is none.
+    #[test]
+    fn the_sample_mask_keeps_pixels_by_their_place_in_the_quad() {
+        assert_eq!(quad_place(0.5, 0.5), 0);
+        assert_eq!(quad_place(1.5, 0.5), 1);
+        assert_eq!(quad_place(2.5, 1.5), 2);
+        assert_eq!(quad_place(1919.5, 1079.5), 3);
+        assert_eq!(quad_pixels(u64::MAX), None);
+        assert_eq!(quad_pixels(0x0001_0001_0001_0001), None);
+        assert_eq!(quad_pixels(0), Some(0));
+        assert_eq!(quad_pixels(0x0000_0000_0000_ffff), Some(0b0001));
+        assert_eq!(quad_pixels(0xffff_ffff_ffff_0000), Some(0b1110));
+        assert_eq!(quad_pixels(0x0000_ffff_ffff_0000), Some(0b0110));
+        assert_eq!(quad_pixels(0xffff_0000_0000_ffff), Some(0b1001));
+        assert_eq!(quad_pixels(0xfffe_fffe_fffe_fffe), Some(0));
+        for mask in [0x0000_ffff_ffff_0000u64, 0x0000_0000_0000_ffff, 0x0f0f_f0f0_00ff_ff00] {
+            let (a, b) = (quad_pixels(mask).unwrap(), quad_pixels(!mask).unwrap());
+            assert_eq!(a ^ b, 0xf, "{mask:#018x}");
+        }
+        let (a, b) = (quad_pixels(0x0000_ffff_ffff_0000).unwrap(), quad_pixels(0xffff_0000_0000_ffff).unwrap());
+        for y in 0..4 {
+            for x in 0..4 {
+                let place = quad_place(x as f32 + 0.5, y as f32 + 0.5);
+                assert_ne!(a >> place & 1, b >> place & 1, "({x}, {y})");
+            }
+        }
     }
 }
