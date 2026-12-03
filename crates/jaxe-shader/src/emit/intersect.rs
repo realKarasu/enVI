@@ -47,8 +47,10 @@ enum NodeAt {
     /// In title memory: the raw view of the host copy holding the node's
     /// first 64 bytes and the node's byte in it ([`Lower::bvh_memory`]),
     /// the node's address, for the second half of a 128-byte node, and
-    /// whether there is a copy.
-    Memory { handle: V, byte: V, low: V, high: V, mapped: V },
+    /// whether there is a copy; and what the look in the directory found
+    /// (the copy's number with its read-only bit, the number, the page's
+    /// byte in the copy), for the second half (none in the tests).
+    Memory { handle: V, byte: V, low: V, high: V, mapped: V, look: Option<(V, V, V)> },
 }
 
 /// The ray operands, as floats.
@@ -164,13 +166,15 @@ impl<'a> Lower<'a> {
                 // One look for the node's copy, before the branches: a
                 // node is 64 bytes on 64, so its first half lies in one
                 // 64 KiB page whatever its kind.
-                let (handle, byte, mapped) = self.bvh_memory(low, high, guard);
+                let (handle, byte, mapped, look) = self.bvh_memory(low, high, guard);
+                let look = look.filter(|_| crate::emit::page_reuse());
                 NodeAt::Memory {
                     handle,
                     byte,
                     low,
                     high,
                     mapped,
+                    look,
                 }
             }
         };
@@ -227,7 +231,7 @@ impl<'a> Lower<'a> {
     /// host copy holding the address and the byte in that view
     /// ([`Lower::memory`]: a page the host has no copy of reads zeros and
     /// is left for the host to fetch, for lanes that run).
-    fn bvh_memory(&mut self, low: V, high: V, guard: Option<V>) -> (V, V, V) {
+    fn bvh_memory(&mut self, low: V, high: V, guard: Option<V>) -> (V, V, V, Option<(V, V, V)>) {
         #[cfg(test)]
         if let Some((slot, base)) = TEST_MEMORY.get() {
             // The buffer at heap slot `slot` holds the bytes from title
@@ -244,11 +248,12 @@ impl<'a> Lower<'a> {
             let inside = self.s.m.bin(c, Bin::And, in_low, in_high);
             let outside = self.s.m.i32(0xffff_ff00);
             let at = self.s.m.select(c, inside, at, outside);
-            return (handle, at, inside);
+            return (handle, at, inside, None);
         }
-        let (handle, byte) = self.memory(low, high, guard, false);
-        let mapped = self.page_there.expect("memory says");
-        (handle, byte, mapped)
+        let (number, copy, start) = self.page_lookup(low, high, guard);
+        let (handle, byte) = self.page_view(low, number, copy, start, false);
+        let mapped = self.page_there.expect("page_view says");
+        (handle, byte, mapped, Some((number, copy, start)))
     }
 
     /// The second 64 bytes of a 128-byte node: in a page, and in a copy, of
@@ -260,16 +265,41 @@ impl<'a> Lower<'a> {
                 let byte = self.s.m.bin(self.cur, Bin::Add, byte, size);
                 NodeAt::Buffer { handle, byte }
             }
-            NodeAt::Memory { low, high, .. } => {
+            NodeAt::Memory { low, high, look: None, .. } => {
                 let (low, high) = self.address_plus(low, high, 64);
                 // Every lane in this block runs the instruction.
-                let (handle, byte, mapped) = self.bvh_memory(low, high, None);
+                let (handle, byte, mapped, look) = self.bvh_memory(low, high, None);
                 NodeAt::Memory {
                     handle,
                     byte,
                     low,
                     high,
                     mapped,
+                    look,
+                }
+            }
+            NodeAt::Memory { low: first, high, look: Some((number, copy, start)), .. } => {
+                // A node is 64 bytes on 64: its second half is in the page
+                // of its first unless the first ends the page. Only lanes
+                // with such a node look again.
+                let (low, high) = self.address_plus(first, high, 64);
+                let c = self.cur;
+                let (k64k, end) = (self.s.m.i32(0xFFFF), self.s.m.i32(0x1_0000 - 64));
+                let within = self.s.m.bin(c, Bin::And, first, k64k);
+                let next = self.s.m.cmp(c, pred::IUGE, within, end);
+                let gate = self.begin_guarded(Some(next));
+                // Every lane in this block runs the instruction.
+                let (n, cp, st) = self.page_lookup(low, high, None);
+                let v = self.end_guarded(gate, &[(n, number), (cp, copy), (st, start)]);
+                let (handle, byte) = self.page_view(low, v[0], v[1], v[2], false);
+                let mapped = self.page_there.expect("page_view says");
+                NodeAt::Memory {
+                    handle,
+                    byte,
+                    low,
+                    high,
+                    mapped,
+                    look: Some((v[0], v[1], v[2])),
                 }
             }
         }

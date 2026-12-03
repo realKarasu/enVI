@@ -298,6 +298,19 @@ fn half_shift(width: u32) -> u32 {
     if width == 16 { 0 } else { 15 - width }
 }
 
+/// A look in the directory of title memory by address ([`Lower::memory_read`]):
+/// the address register pair it was for, the address looked at, and what
+/// [`Lower::page_lookup`] found.
+#[derive(Clone, Copy)]
+struct PageMemo {
+    base: (Value, Value),
+    lo: V,
+    hi: V,
+    number: V,
+    copy: V,
+    start: V,
+}
+
 struct Lower<'a> {
     s: Shader,
     x: &'a Parts<'a>,
@@ -327,6 +340,9 @@ struct Lower<'a> {
     root_copy: Option<V>,
     /// Whether the page [`Lower::memory`] last looked for has a copy.
     page_there: Option<V>,
+    /// The looks in the directory of title memory reads made in the machine
+    /// block being lowered ([`Lower::memory_read`]); emptied at each block.
+    page_memo: Vec<PageMemo>,
     mask_phis: HashMap<Value, V>,
     pending_masks: Vec<(V, usize, usize)>,
     data_phis: Vec<(V, usize, usize)>,
@@ -2211,6 +2227,7 @@ impl<'a> Lower<'a> {
             coherent: HashSet::new(),
             root_copy: None,
             page_there: None,
+            page_memo: Vec::new(),
             ordered: if x.native.stage == HwStage::Ps {
                 ordered_section(p)
             } else {
@@ -2967,6 +2984,12 @@ impl<'a> Lower<'a> {
         for &b in &order {
             self.cur = self.block[b].expect("reachable");
             self.cur_ir = b;
+            // What was looked up in another block need not be on the way
+            // here. (Keeping the looks of the blocks that dominate this one
+            // made both ray-tracing walks slower, run 20261203-144656: 6.9
+            // to 14.4 ms and 15.3 to 18.3 ms, more registers held across
+            // their loops.)
+            self.page_memo.clear();
             let preds: Vec<usize> = p.blocks[b]
                 .preds
                 .iter()
@@ -3732,7 +3755,17 @@ impl<'a> Lower<'a> {
     /// With `store`, a page that is not to be written ([`super::shader::MEMORY_READ_ONLY`])
     /// is the null view.
     fn memory(&mut self, lo: V, hi: V, guard: Option<V>, store: bool) -> (V, V) {
-        use super::shader::{MEMORY_FAULTS, MEMORY_PAGES, MEMORY_READ_ONLY, SLOT_FAULTS, SLOT_MEMORY, USER_MEMORY_BASE};
+        let (number, copy, start) = self.page_lookup(lo, hi, guard);
+        self.page_view(lo, number, copy, start, store)
+    }
+
+    /// The look in the directory of [`Lower::memory`]: the entry's first
+    /// dword (the copy's number, with [`super::shader::MEMORY_READ_ONLY`]),
+    /// the number alone and the page's byte in the copy. A page without a
+    /// copy is noted for the host, for lanes that run (`guard`). Goes on in
+    /// another block.
+    fn page_lookup(&mut self, lo: V, hi: V, guard: Option<V>) -> (V, V, V) {
+        use super::shader::{MEMORY_FAULTS, MEMORY_PAGES, MEMORY_READ_ONLY, SLOT_FAULTS, SLOT_MEMORY};
         let c = self.cur;
         let (i32t, res) = (self.s.t.i32, self.s.t.res_ret);
         let k = |l: &mut Self, v: u32| l.s.m.i32(v);
@@ -3792,6 +3825,16 @@ impl<'a> Lower<'a> {
             &[faults, place, iu, page, iu, iu, iu, mask, align],
         );
         self.end_guarded(noting, &[]);
+        (number, copy, start)
+    }
+
+    /// The rest of [`Lower::memory`] after the look in the directory: the
+    /// raw view of copy `copy` (`number` with its read-only bit) and the
+    /// byte of address `lo` in it, page at `start`.
+    fn page_view(&mut self, lo: V, number: V, copy: V, start: V, store: bool) -> (V, V) {
+        use super::shader::USER_MEMORY_BASE;
+        let k = |l: &mut Self, v: u32| l.s.m.i32(v);
+        let zero = k(self, 0);
         let c = self.cur;
         self.page_there = Some(self.s.m.cmp(c, pred::NE, copy, zero));
         let copy = if store {
@@ -3810,6 +3853,39 @@ impl<'a> Lower<'a> {
         let within = self.s.m.bin(c, Bin::And, lo, k64k);
         let byte = self.s.m.bin(c, Bin::Add, start, within);
         (h, byte)
+    }
+
+    /// [`Lower::memory`] for a read at `lo`, `hi`: the address register
+    /// pair `base` (its values) plus the instruction's offset. A look this machine block
+    /// made already for the same `base` serves a lane whose address is in
+    /// the page it found, when that page had a copy; the other lanes look
+    /// again. The walks of the ray-tracing structures read a record's
+    /// fields one load each from one pointer: one look for them all, not one
+    /// a load, each a wait in a loop that waits for every one. Goes on in
+    /// another block.
+    fn memory_read(&mut self, base: (Value, Value), lo: V, hi: V, guard: Option<V>) -> (V, V) {
+        let found = self.page_memo.iter().find(|m| m.base == base).copied();
+        let found = found.filter(|_| super::page_reuse());
+        let Some(m) = found else {
+            let (number, copy, start) = self.page_lookup(lo, hi, guard);
+            self.page_memo.push(PageMemo { base, lo, hi, number, copy, start });
+            return self.page_view(lo, number, copy, start, false);
+        };
+        let c = self.cur;
+        let (k16, zero) = (self.s.m.i32(16), self.s.m.i32(0));
+        let page = self.s.m.bin(c, Bin::LShr, lo, k16);
+        let then = self.s.m.bin(c, Bin::LShr, m.lo, k16);
+        let same_low = self.s.m.cmp(c, pred::EQ, page, then);
+        let same_high = self.s.m.cmp(c, pred::EQ, hi, m.hi);
+        let there = self.s.m.cmp(c, pred::NE, m.copy, zero);
+        let served = self.s.m.bin(c, Bin::And, same_low, same_high);
+        let served = self.s.m.bin(c, Bin::And, served, there);
+        let yes = self.s.m.bool(true);
+        let again = self.s.m.bin(c, Bin::Xor, served, yes);
+        let gate = self.begin_guarded(Some(again));
+        let (number, copy, start) = self.page_lookup(lo, hi, guard);
+        let v = self.end_guarded(gate, &[(number, m.number), (copy, m.copy), (start, m.start)]);
+        self.page_view(lo, v[0], v[1], v[2], false)
     }
 
     /// The title address in the root view `src` is built around, in a program
@@ -3889,11 +3965,9 @@ impl<'a> Lower<'a> {
         let Some(Operand::Vector { reg: areg, .. }) = *addr else {
             return Err("a global address not in VGPRs");
         };
-        let word = |l: &mut Self, k: u8| -> Result<V, Why> {
-            let v = inst.read(Reg::V(areg + k)).ok_or("a global address")?;
-            l.i32_of(v)
-        };
-        let (lo, hi) = (word(self, 0)?, word(self, 1)?);
+        let reg = |k: u8| inst.read(Reg::V(areg + k)).ok_or("a global address");
+        let base = (reg(0)?, reg(1)?);
+        let (lo, hi) = (self.i32_of(base.0)?, self.i32_of(base.1)?);
         let (lo, hi) = self.address_plus(lo, hi, i32::from(*offset));
         let guard = self.memory_guard(b, i)?;
         let (i32t, res, void) = (self.s.t.i32, self.s.t.res_ret, self.s.t.void);
@@ -3912,7 +3986,7 @@ impl<'a> Lower<'a> {
             let Some(Operand::Vector { reg, .. }) = *dst else {
                 return Err("a global load result");
             };
-            let (h, byte) = self.memory(lo, hi, guard, false);
+            let (h, byte) = self.memory_read(base, lo, hi, guard);
             let c = self.cur;
             let mask = self.s.m.i8((1u8 << n) - 1);
             let r = self.s.op(

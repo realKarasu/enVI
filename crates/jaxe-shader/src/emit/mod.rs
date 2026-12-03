@@ -204,6 +204,16 @@ pub fn builder_bounds() -> bool {
     *ON.get_or_init(|| std::env::var_os("JAXE_BVH_BOUNDS").is_none_or(|v| v != "0"))
 }
 
+/// Whether reads of title memory by address share a look in its directory
+/// (`Lower::memory_read`, and a ray-tracing node's second half;
+/// `JAXE_PAGE_REUSE=0`: a look each, as before). For `jaxe translate --list`
+/// only, to tell which programs the sharing changes: the shader cache does not
+/// key on it, so a run with it set is served whatever was cached.
+pub fn page_reuse() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("JAXE_PAGE_REUSE").is_none_or(|v| v != "0"))
+}
+
 /// The clean-up passes that run over a translated program before it is
 /// written (`bitcode::opt`): a set of that module's pass bits. Every pass
 /// is exact, so the switch is for telling a translator fault from a
