@@ -866,6 +866,15 @@ pub(crate) unsafe fn texture(
         }
         heap
     })?;
+    // Let go before anything below takes the pool again (the diagnostics
+    // note of where the texture lies, and giving the piece back when the
+    // texture is refused): a thread that locks it twice waits on itself
+    // forever, with the texture's own lock held (`resource::hosted`), and
+    // the heap sync then waits on that one. Run 20261203-105039: a list
+    // thread and the heap sync stopped at 15 s, no frame was presented after
+    // the first, and the title's watchdog ended it at 34 s, as in every run
+    // since the guard was kept here (and in a clean build of the branch).
+    drop(pool);
     let mut made: Option<ID3D12Resource> = None;
     // SAFETY: the piece is no one else's; the heap lives while a piece of
     // it is taken.
