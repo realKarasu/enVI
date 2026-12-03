@@ -1,11 +1,11 @@
-# FurrVI mod menu: source
+# enVI mod menu: source
 
-**Private repository.** This is the source of the FurrVI menu the launcher installs into the game folder:
+**Public repository** ([realKarasu/enVI-menu](https://github.com/realKarasu/enVI-menu)), companion of [realKarasu/enVI](https://github.com/realKarasu/enVI). This is the source of the enVI menu the launcher installs into the game folder:
 
 | File in the game folder | Built from |
 |---|---|
 | `mods\viper_trainer.dll` (the F4 menu: player, vehicles, world, emotes, wardrobe, chaos) | `viper/mods/examples/trainer` on the VIper framework (`viper/crates`) |
-| `shvi\shvi_core.dll`, `shvi\plugins\trainer.asi` | `scripthook-vi` (ScriptHook VI with FurrVI's trainer changes) |
+| `shvi\shvi_core.dll`, `shvi\plugins\trainer.asi` | `scripthook-vi` (ScriptHook VI with enVI's trainer changes) |
 
 ## Building
 
