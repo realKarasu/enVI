@@ -80,7 +80,7 @@ void RunStep(trainer::Trainer& t, const std::string& id, const std::string& arg,
         t.Activate("player.model");
         return;
     }
-    // FurrVI Set model > More characters: create a ped of this 64-bit model key through the game's own
+    // enVI Set model > More characters: create a ped of this 64-bit model key through the game's own
     // script ped creation (spawn.ped), which gives it its default look. A ped made from a bare model
     // outside a script comes out invisible (nothing loads its wardrobe).
     if (id == "spawn.ped_key") {

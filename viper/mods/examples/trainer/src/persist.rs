@@ -3,7 +3,7 @@
 //! game is loaded after the next injection they are put back.
 //!
 //! Until the player picks a time or a weather in the menu, a session starts at 3 PM with clouds
-//! (FurrVI's default look, 2026-11-29). Picking "Natural" weather is remembered too.
+//! (enVI's default look, 2026-11-29). Picking "Natural" weather is remembered too.
 
 use viper::Game;
 

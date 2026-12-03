@@ -1311,7 +1311,7 @@ public:
                            std::uint64_t* ret, std::uint32_t retc) override {
         if (!g_call.original || !t_tickThread) return SHVI_E_NOT_READY;
         // Every ped creation through the game's create-ped wrapper waits for a script that may own entities,
-        // as Mandy's always did: called from any other script it is refused at once (FurrVI More characters,
+        // as Mandy's always did: called from any other script it is refused at once (enVI More characters,
         // 2026-11-29 11:53: "owner instance 0", 30 tries, no ped). Waiting also steers the ticks onto such a
         // script (g_pedOwnerUntilUs), which admitted Mandy within 50 ms.
         const bool pedCreate = program == 0x48391B87u && offset == 0x18247u && argc == 13;

@@ -140,7 +140,7 @@ inline std::uint32_t HashName32(std::string_view s) {
     return h;
 }
 
-// FurrVI: SHVI → VIper pad bridge while player.menulock is on.
+// enVI: SHVI → VIper pad bridge while player.menulock is on.
 // Path set once from trainer_main (shvi\menupad.bin). Bits: 1=up 2=down 4=accept 8=cancel.
 inline std::string& MenuPadPath() {
     static std::string path;
@@ -154,7 +154,7 @@ inline void WriteMenuPadBits(std::uint8_t bits) {
 }
 // SHVI's own copy, shvi\menupad_shvi.bin: the same bits, releases included, written whenever they change.
 // menupad.bin is also written by VIctory's DualSense bridge, so SHVI never wrote 0 there; a released
-// button then stayed "held" and the next press of it was missed (FurrVI, 2026-11-29). VIper reads this one first.
+// button then stayed "held" and the next press of it was missed (enVI, 2026-11-29). VIper reads this one first.
 inline void WriteMenuPadOwn(std::uint8_t bits) {
     std::string path = MenuPadPath();
     if (path.empty()) return;
@@ -260,7 +260,7 @@ struct Settings {
 
 class Trainer {
 public:
-    // Select a 64-bit model key supplied by FurrVI without replacing the user's model list.
+    // Select a 64-bit model key supplied by enVI without replacing the user's model list.
     void SelectModelKey(std::uint64_t key) {
         Feature* m = Find("spawn.model");
         if (!m || !key) return;
@@ -268,7 +268,7 @@ public:
         if (it == models_.end()) {
             if (models_.empty()) m->options.clear();
             models_.push_back(key);
-            m->options.push_back("FurrVI model");
+            m->options.push_back("enVI model");
             m->i = static_cast<int>(models_.size() - 1);
         } else {
             m->i = static_cast<int>(it - models_.begin());
@@ -1162,7 +1162,7 @@ private:
     Retry retry_;
     void ScheduleRetry(bool ped, ModelKey model, bool waiting = false) {
         if (!retry_.active || retry_.model != model || retry_.ped != ped) retry_ = Retry{true, ped, model, 0, 0};
-        // 200 tries at 100 ms: up to 20 s for a script that may create peds (FurrVI More characters).
+        // 200 tries at 100 ms: up to 20 s for a script that may create peds (enVI More characters).
         if (++retry_.attempts > 200) {
             Log("trainer: creation still refused after 200 tries (model, position or no owning script on any thread)");
             retry_.active = false;
@@ -1332,7 +1332,7 @@ private:
         Int(C::Player, "player.alpha", "Opacity", {"SET_ENTITY_ALPHA"}, 255, 0, 255, 15,
             [](Ctx& c, Feature& f) { A::SET_ENTITY_ALPHA(c.ped, f.i, false); });
 #if defined(_WIN32) && defined(_MSC_VER)
-        // Size, held every frame (see ped_scale.hpp). FurrVI's Ped scale sends "player.scale X" then
+        // Size, held every frame (see ped_scale.hpp). enVI's Ped scale sends "player.scale X" then
         // "player.holdscale on"; off puts the normal size back once.
         Float(C::Player, "player.scale", "Size", {}, 1.0f, 0.1f, 3.0f, 0.05f, [](Ctx&, Feature&) {});
         Toggle(C::Player, "player.holdscale", "Hold size", {}, Hold::Frame, [this](Ctx& c, Feature& f) {
@@ -1359,7 +1359,7 @@ private:
                });
         Toggle(C::Player, "player.freeze", "Freeze position", {"FREEZE_ENTITY_POSITION"}, Hold::None,
                [](Ctx& c, Feature& f) { A::FREEZE_ENTITY_POSITION(c.ped, f.on); });
-        // FurrVI / VIper: every-frame gameplay mute while the Scaleform menu is open.
+        // enVI / VIper: every-frame gameplay mute while the Scaleform menu is open.
         // Read D-pad / Cross / Circle *before* DISABLE (IS_CONTROL_PRESSED goes false after),
         // then publish bits to shvi\menupad.bin for VIper (PS DualSense is not XInput).
         Toggle(C::Player, "player.menulock", "Block gameplay input (external menu)",
@@ -1443,7 +1443,7 @@ private:
                        ownBits = bits;
                        WriteMenuPadOwn(bits);
                    }
-               }).checked = "FurrVI menu lock: DISABLE every Tick while open";
+               }).checked = "enVI menu lock: DISABLE every Tick while open";
         Toggle(C::Player, "player.nogravity", "No gravity", {"SET_PED_GRAVITY"}, Hold::Interval,
                [](Ctx& c, Feature& f) { A::SET_PED_GRAVITY(c.ped, !f.on); });
         Toggle(C::Player, "player.nocollision", "No collision", {"SET_ENTITY_COLLISION"}, Hold::Interval,

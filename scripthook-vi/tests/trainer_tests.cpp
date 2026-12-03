@@ -366,7 +366,7 @@ void TestAsyncFeaturesAreBlocked() {
     CHECK(trainer::ParseHashEntry("adder") == 0xB779A091u);  // joaat("adder"), the public GTA V value
 }
 
-void TestFurrviModelSelectionPreserves64BitKey() {
+void TestEnviModelSelectionPreserves64BitKey() {
     Fixture fx;
     constexpr std::uint64_t mandy = 0x95460BFDB3907738ull;
     fx.t.SetModelList({"0x1234ABCD"});
@@ -567,7 +567,7 @@ int main() {
     TestStatusLine();
     TestSetWantedAndVitals();
     TestAsyncFeaturesAreBlocked();
-    TestFurrviModelSelectionPreserves64BitKey();
+    TestEnviModelSelectionPreserves64BitKey();
     TestSpawnThroughScriptWrappers();
     TestMandyWaitsForStreamingAndStopsAfterSubmission();
     TestMandyMakesOnlyHerSpawnedPedFriendly();

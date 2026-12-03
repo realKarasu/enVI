@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<title>FurrVI menu — reference vs implemented</title>
+<title>enVI menu: reference vs implemented</title>
 <style>
   @font-face {
     font-family: 'Montserrat';
@@ -177,7 +177,7 @@
 </style>
 </head>
 <body>
-  <h1>FurrVI menu — reference vs implemented</h1>
+  <h1>enVI menu: reference vs implemented</h1>
   <p class="hint">
     Highlight = navigation only · Tick = feature on/off · They never couple.<br/>
     Focus a menu, then <kbd>↑</kbd><kbd>↓</kbd> move · <kbd>Enter</kbd> open/toggle · <kbd>Esc</kbd> back
@@ -190,7 +190,7 @@
     </div>
     <div class="col">
       <div class="label">Implemented — interactive</div>
-      <div class="menu" id="app" tabindex="0" aria-label="FurrVI menu preview"></div>
+      <div class="menu" id="app" tabindex="0" aria-label="enVI menu preview"></div>
       <div class="state-dbg" id="dbg"></div>
     </div>
   </div>
@@ -250,7 +250,7 @@
       const cur = Math.min(state.selectedIndex + 1, total);
       const isRoot = state.page === 'main';
       const header = isRoot
-        ? `<img class="logo-img" src="logo-furrvi.png?v=3" alt="FurrVI" />`
+        ? `<img class="logo-img" src="logo-envi.png?v=3" alt="enVI" />`
         : `<div class="page-title">Player</div>`;
 
       root.innerHTML = `
