@@ -203,6 +203,26 @@ pub enum NoBus {
     NoAddress,
 }
 
+/// Publishes whether the local player is currently inside a vehicle into the tail of the shared
+/// bus block (`base + SIZE - 8`) so the host input layer can switch W/S cleanly between walking
+/// and driving without fighting Xbox controls.
+pub fn set_player_in_vehicle(in_vehicle: bool) {
+    const VEH_MAGIC: u64 = 0x5645_4831;
+    for &addr in &ADDRESSES {
+        let Some(r) = sys::query(addr) else { return };
+        if !r.writable() || r.base != addr || r.size < SIZE {
+            continue;
+        }
+        // SAFETY: committed writable bus block checked above.
+        unsafe {
+            if read_volatile(addr as *const u64) == MAGIC {
+                write_volatile((addr + SIZE - 8) as *mut u64, (VEH_MAGIC << 32) | u64::from(in_vehicle));
+                return;
+            }
+        }
+    }
+}
+
 impl Bus {
     /// Finds the bus, creating it if this is the first mod. Call once, on the home thread.
     pub fn open() -> Result<Self, NoBus> {

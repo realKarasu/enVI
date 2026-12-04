@@ -23,6 +23,11 @@ macro_rules! call {
 
 /// The scene id VIper's movie uses ("VIPR").
 const SCENE_ID: u32 = 0x5649_5052;
+/// How many hot-reload generations of a mod's menu scene can coexist (see [`Movie::create`]).
+const SCENE_GENERATIONS: u32 = 64;
+/// Id distance between generations: past every mod slot and every mod movie's scene
+/// ([`movie_scene_id`]), so neither collides with a generation.
+const SCENE_GENERATION_STRIDE: u32 = 0x1_0000;
 
 /// The size the game's own movie views are asked for (its UI resolution): the largest view among
 /// the manager's scenes (the first non-zero one could be a small HUD element's, which clipped the
@@ -290,7 +295,27 @@ impl Movie {
     /// # Safety
     /// Call only on VIper's home thread inside the hook, once the game's UI is up.
     pub unsafe fn create(bytes: &'static [u8], name: &str, slot: u16) -> Result<Movie, &'static str> {
-        Self::load(bytes, name, SCENE_ID.wrapping_add(slot as u32))
+        let mgr = rd::<usize>(game_addr(g::UI_SCENE_MGR));
+        if mgr == 0 {
+            return Err("the game's UI isn't up yet");
+        }
+        let find = call!(g::UI_SCENE_FIND, fn(usize, u32) -> usize);
+        let mut scene_id = 0;
+        let mut name = alloc::string::String::from(name);
+        for generation in 0..SCENE_GENERATIONS {
+            let id = SCENE_ID.wrapping_add(slot as u32).wrapping_add(generation * SCENE_GENERATION_STRIDE);
+            if find(mgr, id) == mgr + ui_scene::MGR_NONE {
+                scene_id = id;
+                if generation > 0 {
+                    name = alloc::format!("{name}_r{generation}");
+                }
+                break;
+            }
+        }
+        if scene_id == 0 {
+            return Err("the menu scene already exists");
+        }
+        Self::load(bytes, &name, scene_id)
     }
 
     /// Loads a mod's own movie (`bytes`, an uncompressed AS3 SWF or GFX), hidden until

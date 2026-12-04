@@ -1302,6 +1302,10 @@ site!(
 /// WeaponInfo: `*(info + WEAPON_INFO_DATA) + WEAPON_DATA_GROUP` is the weapon group hash.
 pub const WEAPON_INFO_DATA: usize = 0x10;
 pub const WEAPON_DATA_GROUP: usize = 0x2C;
+/// WeaponInfo: `*(info + WEAPON_INFO_WEAPON)` is the weapon's shared info;
+/// `*(that + WEAPON_INFO_DATA) + WEAPON_DATA_CARRY_KIND` is its `u32` carry kind (1, 2 or 3 are limited).
+pub const WEAPON_INFO_WEAPON: usize = 0x28;
+pub const WEAPON_DATA_CARRY_KIND: usize = 0x30;
 /// Weapon groups (joaat of the group name), in the weapon wheel's order.
 pub const WEAPON_GROUPS: [(u32, &str); 13] = [
     (0x451B_04BC, "Machine gun"),
@@ -1454,6 +1458,13 @@ pub mod inventory {
     pub const REMOVE_OP_HASH: usize = 0x30;
     /// The item-query sub-object the add/find functions take.
     pub const QUERY: usize = 0x190;
+    /// The weapon carry limits (`i32`, from `QUERY`) of carry kinds 1, 2 and 3: how many weapons
+    /// of each kind the ped may carry. The player's are 1, 2 and 2 in the supported build.
+    pub const CARRY_LIMITS: [usize; 3] = [0x244, 0x238, 0x234];
+    /// What the inventory's reset sets the kind-2 and kind-3 limits back to, and the most they can
+    /// be set to; `i32`, from `QUERY`.
+    pub const CARRY_DEFAULTS: [usize; 2] = [0x240, 0x23C];
+    pub const CARRY_MAXIMA: [usize; 2] = [0x250, 0x24C];
     /// Item container pointer; its hash map: u32 group count at +0x60, groups at +0x68 (each 16
     /// control bytes, then 16 × `{u64 key0, u64 key1, Item*}`; control byte >= 0x80 = empty).
     pub const CONTAINER: usize = 0x10;
@@ -2661,8 +2672,17 @@ command!(
     /// `(Handle ped, Handle vehicle, i32 timeout ms, i32 seat (-1 driver), f32 moveBlendRatio, u32 flags)`: walk to and enter a vehicle (script task id 15).
     TASK_ENTER_VEHICLE, 0x7C8340831AC2E852, 0x04BF9CB0, [0x56 0x57 0x48 0x83 0xec 0x58 0x83 0x79 0x10 0x00 0x48 0x89 0xce 0x78 0x5c 0x48], 0x04BF9D1E, [0x48 0xb9 0x52 0xe8 0xc2 0x1a 0x83 0x40 0x83 0x7c]);
 command!(
-    /// `(Handle ped, Handle vehicle, u32 flags, i32 delay ms (-1 or > 0))`: get out of a vehicle (task type 155, script task id 219).
-    TASK_LEAVE_VEHICLE, 0x4CC61ED63BD62311, 0x044CA420, [0x56 0x57 0x48 0x83 0xec 0x48 0x83 0x79 0x10 0x00 0x48 0x89 0xce 0x78 0x48 0x48], 0x044CA47A, [0x48 0xb9 0x11 0x23 0xd6 0x3b 0xd6 0x1e 0xc6 0x4c]);
+    /// `(Handle ped, Handle vehicle, u32 flags, Handle entity, f32, i32 delay ms)`: get out of a
+    /// vehicle (script task id 53). `flags = 0x8` warps the ped straight out; 0 is a plain exit.
+    TASK_LEAVE_VEHICLE, 0x5B6F41FD2C24319E, 0x044C74A0, [0x56 0x57 0x48 0x83 0xec 0x68 0x83 0x79 0x10 0x00 0x48 0x89 0xce 0x78 0x65 0x48], 0x044C7517, [0x48 0xb9 0x9e 0x31 0x24 0x2c 0xfd 0x41 0x6f 0x5b]);
+command!(
+    /// `(Handle ped, i32 delay ms, u32 flags)`: get out of whatever vehicle the ped is in (same
+    /// exit task as [`TASK_LEAVE_VEHICLE`], script task id 53).
+    TASK_LEAVE_ANY_VEHICLE, 0xC090DDB8AFB2AB20, 0x044C7440, [0x56 0x57 0x48 0x83 0xec 0x38 0x83 0x79 0x10 0x00 0x48 0x89 0xce 0x78 0x39 0x48], 0x044C748B, [0x48 0xb9 0x20 0xab 0xb2 0xaf 0xb8 0xdd 0x90 0xc0]);
+command!(
+    /// `(Handle ped, Handle vehicle, i32 request, i32 ms (-1: no limit))`: a temporary order the
+    /// ped (driver) gives its vehicle (ped task type 155, script task id 219).
+    TASK_VEHICLE_TEMP_ACTION, 0x4CC61ED63BD62311, 0x044CA420, [0x56 0x57 0x48 0x83 0xec 0x48 0x83 0x79 0x10 0x00 0x48 0x89 0xce 0x78 0x48 0x48], 0x044CA47A, [0x48 0xb9 0x11 0x23 0xd6 0x3b 0xd6 0x1e 0xc6 0x4c]);
 command!(
     /// `(Handle ped, Handle vehicle, Vec3 target, f32 speed, u32 drivingStyle, f32 stopRange)`: drive to a point (vehicle-control task type 153).
     TASK_DRIVE_TO_COORD, 0xC3101D11E6A5114E, 0x044C9870, [0x56 0x57 0x48 0x83 0xec 0x68 0x83 0x79 0x10 0x00 0x48 0x89 0xce 0x78 0x68 0x48], 0x044C98EA, [0x48 0xb9 0x4e 0x11 0xa5 0xe6 0x11 0x1d 0x10 0xc3]);
@@ -2959,6 +2979,8 @@ pub const COMMANDS: &[Command] = &[
     TASK_COMBAT_AREA,
     TASK_ENTER_VEHICLE,
     TASK_LEAVE_VEHICLE,
+    TASK_LEAVE_ANY_VEHICLE,
+    TASK_VEHICLE_TEMP_ACTION,
     TASK_DRIVE_TO_COORD,
     TASK_CRUISE,
     PLAY_ENTITY_SCRIPTED_ANIM,
@@ -3619,6 +3641,10 @@ pub const SUPPORTED: Build = Build {
         TASK_ENTER_VEHICLE.id,
         TASK_LEAVE_VEHICLE.handler,
         TASK_LEAVE_VEHICLE.id,
+        TASK_LEAVE_ANY_VEHICLE.handler,
+        TASK_LEAVE_ANY_VEHICLE.id,
+        TASK_VEHICLE_TEMP_ACTION.handler,
+        TASK_VEHICLE_TEMP_ACTION.id,
         TASK_DRIVE_TO_COORD.handler,
         TASK_DRIVE_TO_COORD.id,
         TASK_CRUISE.handler,
