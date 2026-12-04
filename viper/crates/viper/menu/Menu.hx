@@ -22,29 +22,22 @@ class MenuView extends Sprite {
 	static inline var Y = 42.0;
 	static inline var W = 480.0;
 	static inline var SCALE = 1.45;
-	static inline var HEADER_H = 102.0;
-	// Wordmark capital height and baseline (from the panel top), in panel pixels: the capitals sit
-	// centred in the header with even space above and below.
-	static inline var LOGO_CAP = 56.0;
-	static inline var LOGO_BASE = 79.0;
-	// Extra space between letters, in font units.
-	static inline var LOGO_TRACK = 40.0;
-	// Italic lean (tan of about 12 degrees), applied as a skew so no oblique font is embedded.
-	static inline var LOGO_SKEW = 0.21;
+	static inline var HEADER_H = 128.0;
 	static inline var META_H = 32.0;
 	static inline var ROW_H = 40.0;
 	static inline var ROW_GAP = 6.0;
 	static inline var ROW_TOP = 12.0;
 	static inline var ROW_INSET = 12.0;
 	static inline var MAX_ROWS = 10;
-	static inline var WHITE = 0xFAF4F4;
-	static inline var DARK_TEXT = 0x2A1012;
-	static inline var NEON = 0xF08A8A;
-	// Sunset on the "VI": violet at the top through pink and coral to gold at the bottom.
-	static var SUNSET:Array<UInt> = [0xA24CFF, 0xEE4F9C, 0xFF7C5E, 0xFFCB6E];
-	static var SUNSET_RATIOS:Array<Int> = [0, 85, 170, 255];
+	static inline var WHITE = 0xFFFFFF;
+	static inline var TEXT_WHITE = 0xF5F7FA;
+	static inline var DARK_TEXT = 0x0A1020;
+	static inline var BORDER = 0xFFFFFF;
+	static var NAVY_GRAD:Array<UInt> = [0x090E1E, 0x182746];
+	static var NAVY_RATIOS:Array<Int> = [0, 255];
 
 	var panel = new Shape();
+	var headerArt = new Shape();
 	var logo = new Sprite();
 	var pageTitle:TextField;
 	var searchField:TextField;
@@ -59,20 +52,20 @@ class MenuView extends Sprite {
 		var regular = new MenuFont().fontName;
 		var bold = new MenuFontBold().fontName;
 		addChild(panel);
+		addChild(headerArt);
 		addChild(logo);
 
+		drawHeaderArt();
 		drawLogo();
-		var mid = Y + LOGO_BASE - LOGO_CAP * 0.5;
-		logo.transform.matrix = new Matrix(1, 0, -LOGO_SKEW, 1, LOGO_SKEW * mid, 0);
 
 		var metaY = Y + HEADER_H + 5;
-		pageTitle = makeText(this, bold, 32, WHITE, X + 20, Y + 27, W - 40, 48, TextFormatAlign.CENTER);
-		searchField = makeText(this, regular, 15, 0xF3C4C4, X + 20, metaY, W - 120, META_H, TextFormatAlign.LEFT);
-		counter = makeText(this, bold, 15, 0xEDD6D6, X + W - 95, metaY, 75, META_H, TextFormatAlign.RIGHT);
+		pageTitle = makeText(this, bold, 32, WHITE, X + 20, Y + 40, W - 40, 48, TextFormatAlign.CENTER);
+		searchField = makeText(this, regular, 15, 0xA8BCDF, X + 20, metaY, W - 120, META_H, TextFormatAlign.LEFT);
+		counter = makeText(this, bold, 15, 0xD2E0F5, X + W - 95, metaY, 75, META_H, TextFormatAlign.RIGHT);
 		for (i in 0...MAX_ROWS) {
 			var y = rowY(i) + 7;
-			labels.push(makeText(this, bold, 18, WHITE, X + 27, y, W - 158, ROW_H, TextFormatAlign.LEFT));
-			details.push(makeText(this, bold, 18, WHITE, X + W - 131, y, 104, ROW_H, TextFormatAlign.RIGHT));
+			labels.push(makeText(this, bold, 18, TEXT_WHITE, X + 27, y, W - 158, ROW_H, TextFormatAlign.LEFT));
+			details.push(makeText(this, bold, 18, TEXT_WHITE, X + W - 131, y, 104, ROW_H, TextFormatAlign.RIGHT));
 		}
 
 		scaleX = scaleY = SCALE;
@@ -98,69 +91,49 @@ class MenuView extends Sprite {
 		return field;
 	}
 
+	/** Draws the subtle dark-navy corner palm-frond silhouettes inside the header. */
+	function drawHeaderArt() {
+		var g = headerArt.graphics;
+		var pad = 2.0;
+		var iw = W - pad * 2;
+		var ih = HEADER_H - pad * 2;
+		var sx = iw / LogoGlyphs.SW;
+		var sy = ih / LogoGlyphs.SH;
+		g.beginFill(0x040710, 0.55);
+		drawPolys(g, LogoGlyphs.PALM_POLYS, X + pad, Y + pad, sx, sy);
+		g.endFill();
+	}
+
 	/**
-	 * The "enVI" wordmark, drawn from the bold font's glyph outlines so the "VI" can take a gradient:
-	 * a text field only fills in one colour. "en" is white, "VI" a sunset; dark copies underneath
-	 * give it depth.
+	 * The upright "enVI" wordmark with palm-cutout "VI" logo, drawn as pure Scaleform even-odd vector
+	 * polygons so it stays razor-sharp at any resolution without embedded bitmaps.
 	 */
 	function drawLogo() {
-		var s = LOGO_CAP / 1493; // DejaVu Sans Bold capital height, in font units.
-		var adv = [LogoGlyphs.SMALL_E_ADV, LogoGlyphs.SMALL_N_ADV, LogoGlyphs.CAP_V_ADV];
-		// Ink runs from the "e" (left bearing 88) to the "I" (right edge at 573 of its advance).
-		var ink = adv[0] + adv[1] + adv[2] + 3 * LOGO_TRACK + 573 - 88;
-		var left = X + (W - ink * s) * 0.5 - 88 * s;
-		var xs = [left];
-		for (a in adv) xs.push(xs[xs.length - 1] + (a + LOGO_TRACK) * s);
-		var base = Y + LOGO_BASE;
-		var en = [LogoGlyphs.SMALL_E, LogoGlyphs.SMALL_N];
-		var vi = [LogoGlyphs.CAP_V, LogoGlyphs.CAP_I];
-
 		var layer = new Shape();
 		logo.addChild(layer);
 		var g = layer.graphics;
-		for (dx in [-2.0, 2.0]) {
-			fillGlyphs(g, en, xs, 0, dx, base + 3, s, 0x0A0506, 0.9);
-			fillGlyphs(g, vi, xs, 2, dx, base + 3, s, 0x3C0F2A, 0.9);
-		}
-		fillGlyphs(g, vi, xs, 2, 0, base + 2, s, 0xC23A78, 1);
-		fillGlyphs(g, en, xs, 0, 0, base, s, WHITE, 1);
-		// Solid coral first, so the "VI" keeps a warm colour if a renderer skips gradient fills.
-		fillGlyphs(g, vi, xs, 2, 0, base, s, 0xFF8A6A, 1);
-
-		var top = base - LOGO_CAP;
-		var box = new Matrix();
-		box.createGradientBox(xs[3] + LogoGlyphs.CAP_I_ADV * s - xs[2], LOGO_CAP, Math.PI / 2 - 0.35, xs[2], top);
-		for (i in 0...vi.length) {
-			g.beginGradientFill(GradientType.LINEAR, SUNSET, [1, 1, 1, 1], SUNSET_RATIOS, box);
-			glyph(g, vi[i], xs[2 + i], base, s);
-			g.endFill();
-		}
+		var pad = 2.0;
+		var iw = W - pad * 2;
+		var ih = HEADER_H - pad * 2;
+		// Preserve exact 3.14:1 banner aspect ratio centered in the header
+		var s = Math.min(iw / LogoGlyphs.SW, ih / LogoGlyphs.SH);
+		var ox = X + pad + (iw - LogoGlyphs.SW * s) * 0.5;
+		var oy = Y + pad + (ih - LogoGlyphs.SH * s) * 0.5;
+		g.beginFill(WHITE, 1.0);
+		drawPolys(g, LogoGlyphs.LOGO_POLYS, ox, oy, s, s);
+		g.endFill();
 	}
 
-	function fillGlyphs(g:Graphics, glyphs:Array<Array<Float>>, xs:Array<Float>, first:Int, dx:Float,
-			base:Float, s:Float, color:Int, alpha:Float) {
-		for (i in 0...glyphs.length) {
-			g.beginFill(color, alpha);
-			glyph(g, glyphs[i], xs[first + i] + dx, base, s);
-			g.endFill();
-		}
-	}
-
-	/** Traces one glyph (see LogoGlyphs): 0 moveTo, 1 lineTo, 2 curveTo; font y points up. */
-	static function glyph(g:Graphics, d:Array<Float>, ox:Float, base:Float, s:Float) {
-		var i = 0;
-		while (i < d.length) {
-			switch (Std.int(d[i])) {
-				case 0:
-					g.moveTo(ox + d[i + 1] * s, base - d[i + 2] * s);
-					i += 3;
-				case 1:
-					g.lineTo(ox + d[i + 1] * s, base - d[i + 2] * s);
-					i += 3;
-				default:
-					g.curveTo(ox + d[i + 1] * s, base - d[i + 2] * s, ox + d[i + 3] * s, base - d[i + 4] * s);
-					i += 5;
+	static function drawPolys(g:Graphics, polys:Array<Array<Float>>, ox:Float, oy:Float, sx:Float, sy:Float) {
+		for (p in polys) {
+			if (p.length < 6) continue;
+			g.moveTo(ox + p[0] * sx, oy + p[1] * sy);
+			var i = 2;
+			while (i < p.length) {
+				g.lineTo(ox + p[i] * sx, oy + p[i + 1] * sy);
+				i += 2;
 			}
+			g.lineTo(ox + p[0] * sx, oy + p[1] * sy);
 		}
 	}
 
@@ -176,24 +149,43 @@ class MenuView extends Sprite {
 
 	function drawPanel(count:Int, highlighted:Int) {
 		var height = rowY(count - 1) - Y + ROW_H + 14;
-		panel.graphics.clear();
-		rounded(X - 3, Y - 3, W + 6, height + 6, 20, NEON, 0.15);
-		rounded(X, Y, W, height, 16, 0x120A0B, 0.96);
-		rounded(X + 3, Y + 3, W - 6, HEADER_H + 12, 13, 0x2A1416);
-		panel.graphics.beginFill(0x0E0808);
-		panel.graphics.drawRect(X + 3, Y + HEADER_H, W - 6, META_H);
-		panel.graphics.endFill();
-		panel.graphics.lineStyle(1.5, NEON, 0.8);
-		panel.graphics.drawRoundRect(X + 1, Y + 1, W - 2, height - 2, 16, 16);
-		panel.graphics.lineStyle();
+		var g = panel.graphics;
+		g.clear();
+
+		// Panel body: deep midnight navy
+		g.beginFill(0x0B1020, 0.96);
+		g.drawRect(X, Y, W, height);
+		g.endFill();
+
+		// Header background: solid navy fallback + smooth midnight-navy vertical gradient
+		g.beginFill(0x0F1830, 1.0);
+		g.drawRect(X + 1, Y + 1, W - 2, HEADER_H - 1);
+		g.endFill();
+		var box = new Matrix();
+		box.createGradientBox(W - 2, HEADER_H - 1, Math.PI / 2, X + 1, Y + 1);
+		g.beginGradientFill(GradientType.LINEAR, NAVY_GRAD, [1, 1], NAVY_RATIOS, box);
+		g.drawRect(X + 1, Y + 1, W - 2, HEADER_H - 1);
+		g.endFill();
+
+		// Meta / counter strip right below the header
+		g.beginFill(0x070B16, 1.0);
+		g.drawRect(X + 1, Y + HEADER_H, W - 2, META_H);
+		g.endFill();
+
+		// Crisp single white divider below the header banner
+		g.lineStyle(1.5, BORDER, 0.9);
+		g.moveTo(X, Y + HEADER_H);
+		g.lineTo(X + W, Y + HEADER_H);
+
+		// ONE single crisp solid white outer border around the entire menu (no doubled borders)
+		g.lineStyle(2.0, BORDER, 1.0);
+		g.drawRect(X, Y, W, height);
+		g.lineStyle();
 
 		for (i in 0...count) {
 			var y = rowY(i);
 			var selected = i == highlighted;
-			if (selected) {
-				rounded(X + ROW_INSET - 2, y - 2, W - 2 * ROW_INSET + 4, ROW_H + 4, 12, 0xF4A0A0, 0.42);
-			}
-			rounded(X + ROW_INSET, y, W - 2 * ROW_INSET, ROW_H, 10, selected ? 0xFBDADA : 0x2E1A1C);
+			rounded(X + ROW_INSET, y, W - 2 * ROW_INSET, ROW_H, 8, selected ? WHITE : 0x162038);
 		}
 	}
 
@@ -225,12 +217,12 @@ class MenuView extends Sprite {
 				case "1": "[x]";
 				default: parts.length > 2 ? parts[2] : "";
 			};
-			label.textColor = i == highlighted ? DARK_TEXT : WHITE;
-			detail.textColor = i == highlighted ? DARK_TEXT : 0xF2B8B8;
+			label.textColor = i == highlighted ? DARK_TEXT : TEXT_WHITE;
+			detail.textColor = i == highlighted ? DARK_TEXT : 0xB8C9E8;
 		}
 		if (count == 0) {
 			labels[0].text = "No items";
-			labels[0].textColor = WHITE;
+			labels[0].textColor = TEXT_WHITE;
 		}
 		visible = true;
 		return true;
@@ -259,7 +251,7 @@ class VotePanel extends Sprite {
 	static inline var ROW_H = 42.0;
 	static inline var GAP = 12.0;
 	static inline var MAX = 6;
-	static inline var FILL = 0xE07A7A;
+	static inline var FILL = 0x4E89E8;
 
 	var bars = new Shape();
 	var head:TextField;
