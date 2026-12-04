@@ -4,7 +4,7 @@ This SDK builds a GTA VI story-mode mod from **one source tree** for:
 
 | Target | Output | Runs in | Status |
 |---|---|---|---|
-| `pc` | `<mod>.asi` (Windows DLL) | ScriptHook VI core (`dinput8.dll` + `shvi/shvi_core.dll`), today under the VIctory-based layer | in game ✅ |
+| `pc` | `<mod>.asi` (Windows DLL) | ScriptHook VI core (`dinput8.dll` + `shvi/shvi_core.dll`), today under enVI | in game ✅ |
 | `ps5` | `<mod>.elf` (mod + PS5 runtime + engine, one PIE ELF in payload format) and `shvi_loader.elf` | the console's ELF loader: dry run in its own process; injection into the game is the next milestone | builds ✅ · console 🧪 |
 | `sim` | `<mod>.so` / the PC `.asi` | `shvi_sim`, the offline simulator: no game, scripted keys, menu as text | ✅ (CI) |
 

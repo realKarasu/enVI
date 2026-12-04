@@ -14,14 +14,14 @@
 
 <p align="center">
   <img src="assets/trainer-menu.jpg" alt="The sample trainer's menu drawn by the ScriptHook VI overlay in GTA VI" width="820"><br>
-  <sub>The sample trainer in the first story scene: Xbox exe 1.0.2.1 running on Windows under a VIctory-based layer</sub>
+  <sub>The sample trainer in the first story scene: Xbox exe 1.0.2.1 running on Windows under enVI</sub>
 </p>
 
 > [!IMPORTANT]
 > **There is no GTA VI PC build yet.** Everything here runs today against the **Xbox Series executable
 > (`game_scarlett_master.exe`, version 1.0.2.1)**, executed on Windows by a work-in-progress
-> **Xbox-to-PC compatibility layer based on [VIctory](#how-it-runs-today-the-victory-host)**
-> (the fork in use is p1nkman-VI). The hook is loaded into that process through a small host patch.
+> **Xbox-to-PC compatibility layer, [enVI](#how-it-runs-today-the-envi-host)**.
+> The hook is loaded into that process through a small host patch.
 >
 > All signatures, offsets and native tables are **per game build** and must be re-derived for every
 > version (and for the PC release). The goal of the project is a **generic hook**: one core, plus a small
@@ -32,7 +32,7 @@
 - [What it is](#what-it-is)
 - [One engine, every platform: PC, PS5, simulator](#one-engine-every-platform-pc-ps5-simulator)
 - [Screenshots](#screenshots)
-- [How it runs today: the VIctory host](#how-it-runs-today-the-victory-host)
+- [How it runs today: the enVI host](#how-it-runs-today-the-envi-host)
 - [Current progress](#current-progress)
 - [Roadmap](#roadmap)
 - [Architecture](#architecture)
@@ -113,16 +113,15 @@ The mod developer guide is [docs/SDK.md](docs/SDK.md).
   </tr>
 </table>
 
-Captured on 2026-11-26 (Xbox exe 1.0.2.1 under the VIctory-based layer, RTX 3090, 1920×1080, about 20 fps).
+Captured on 2026-11-26 (Xbox exe 1.0.2.1 under enVI, RTX 3090, 1920×1080, about 20 fps).
 The menu, the overlay and the coordinate line at the top left come from ScriptHook VI and the sample
 trainer. The root page counts the features bound for this build in each category: in that run 171 of
 181 were available, 51 of them experimental. The menu was opened with F4 and driven by keyboard.
 
-## How it runs today: the VIctory host
+## How it runs today: the enVI host
 
-[VIctory](https://github.com/Marvisak/VIctory) is an open-source (GPL-3.0) layer that runs the Xbox Series build of GTA VI on
+The host is [enVI](https://github.com/realKarasu/enVI), a GPL-3.0 layer that runs the Xbox Series build on
 Windows: it maps the title, provides the Xbox system libraries and translates the GPU work to D3D12.
-The fork used for the current runs is **p1nkman-VI** ([codeberg.org/p1nkman/p1nkman-VI](https://codeberg.org/p1nkman/p1nkman-VI), commit `9aaa9ec`; itself based on community VIctory forks).
 
 ```
  victory.exe ─ maps game_scarlett_master.exe
@@ -162,7 +161,7 @@ Legend: ✅ done and verified in game · 🧪 done, unit-tested, not yet confirm
 
 | Part | State | Notes |
 |---|---|---|
-| Hosted start under the VIctory-based layer | ✅ | Every run since 2026-11-24 |
+| Hosted start under enVI | ✅ | Every run since 2026-11-24 |
 | Signature scan of the live image (18 targets) | ✅ | Same profile resolves offline with `shvi_scan` (ctest `scan_gta6_xbox`) |
 | Per-frame tick, game-ready gate, worker-thread pinning | ✅ | Scripts run on worker threads; the gate follows them |
 | Online guard (story mode = `joaat("Story000")`, read live) | ✅ | Reports offline in story mode; latch unit-tested |
@@ -206,7 +205,7 @@ Legend: ✅ done and verified in game · 🧪 done, unit-tested, not yet confirm
 - [ ] `shvi_scan --emit-profile`: resolve targets on any build and write a data profile instead of C++ code
 - [ ] One-command NativeDB census + table for a new exe (`shvi_nativedb`), carrying names over by handler
       layout and call-site shape
-- [ ] Host-agnostic start: the same core under the proxy loader, the VIctory hosted start, and other
+- [ ] Host-agnostic start: the same core under the proxy loader, the enVI hosted start, and other
       layers, with no `#ifdef` per host
 - [ ] Profile/table versioning in `shvi/natives/<PE timestamp>.json`; refuse unknown builds by default
 
@@ -276,7 +275,7 @@ started. Only pure functions such as the string hash are ever called.
 
 ## Run it
 
-### Under the VIctory-based layer (today)
+### Under enVI (today)
 
 You need your own legally obtained copy of the Xbox build, and a build of the layer with
 `hosts/victory/load_host_dlls.patch` applied.
@@ -414,7 +413,7 @@ exe (IDA databases, query scripts) stays outside the repository.
 | [platforms/ps5/README.md](platforms/ps5/README.md) | The PS5 platform: runtime, loader payload, status; design notes in [docs/ps5/](docs/ps5/) |
 | [docs/NATIVEDB.md](docs/NATIVEDB.md) | The NativeDB: files, hashes, naming method and confidence levels |
 | [docs/TRAINER.md](docs/TRAINER.md) | The sample trainer: features, gating, what was confirmed in game |
-| [hosts/victory/](hosts/victory/) | The host patch for VIctory-based layers |
+| [hosts/victory/](hosts/victory/) | The host patch for the enVI host |
 
 ## Layout
 
@@ -428,7 +427,7 @@ src/core/           GENERIC: scanner, PE, invoker, fibers, guard, crossmap, nati
 src/games/gta6/     PER BUILD: Xbox 1.0.2.1 signatures, script runtime model, PC placeholder
 nativedb/db/        NativeDB per build (PE timestamp)
 crossmap/           default per-build native table
-hosts/victory/      host patch for VIctory-based compatibility layers
+hosts/victory/      host patch for the enVI host
 tools/              shvi_scan, shvi_pick_proxy, shvi_nativedb, sim (shvi_sim), shvi-cli (bun), release
 .github/workflows/  ci.yml (win64 + sim + ps5 + CLI e2e), release.yml (SDK + CLI binaries on v* tags)
 samples/            hello_engine (C), menu_demo (C++), trainer (C++, 181 features)

@@ -20,8 +20,8 @@ Trainers, script mods and tools, written in Rust: one `viper.exe`, double-click,
 ---
 
 ## What is Viper?
-Viper patches your game's .exe to let you add mods, and gives you a few basic mods to start with. The installer also includes an XBOX emulator, [AnyXboxX](https://github.com/LooperSalty/AnyXboxX)'s build of [VIctory](https://github.com/Marvisak/VIctory), so all you need is your game dump and viper to start playing.
-Viper also lets YOU develop mods - just give it to your claude code and start having some fun.
+Viper patches your game's .exe to let you add mods, and gives you a few basic mods to start with. In enVI it is started by the enVI launcher, so all you need is your game dump.
+Viper also lets YOU develop mods: see [writing a mod](docs/writing-a-mod.md).
 
 ## LEGAL NOTICE
 VIper contains no game code, data, executables or keys, and gives no instructions for obtaining
@@ -76,7 +76,7 @@ more. A mod's own settings go next to it as `mods\<name>.toml`.
 | `viper store install <id>` / `remove <id>` / `upgrade` | Manage mods from the store |
 | `viper update` | Install the newest VIper release by hand |
 | `viper patch` | Only remake the modded copy (after changing `mods\`), without starting the game |
-| `viper --runtime <victory.exe>` | Start the game with another [VIctory](https://github.com/Marvisak/VIctory) build instead of the built-in one (or set `runtime = "<path>"` under `[viper]` in `viper.toml`) |
+| `viper --runtime <enVI.exe>` | Start the game with another runtime build instead of the built-in one (or set `runtime = "<path>"` under `[viper]` in `viper.toml`) |
 
 **Updates:** when you start `viper.exe` it checks for a newer VIper and asks before installing it.
 Every update is signed and checked before anything is replaced; the version it replaced is kept as
@@ -151,7 +151,6 @@ cargo test       # layout checks, config, hotkeys, hashing, the patcher, updates
 | `crates/viper-rt` | The `no_std` runtime inside the game: OS access, logging, config, hotkeys, engine calls |
 | `crates/viper-layout` | The supported build: addresses, signatures, offsets, the link-block ABI |
 | `crates/viper-patch` | The patcher (library + CLI), mods folder, store and updater |
-| `crates/viper-play` | `viper.exe`: the patcher with [AnyXboxX](https://github.com/LooperSalty/AnyXboxX)'s build of [VIctory](https://github.com/Marvisak/VIctory) built in |
 | `crates/viper-release` | Release tooling: update manifests, store index, signing |
 | `mods/examples/` | Example mods |
 | `docs/` | [Architecture](docs/architecture.md), [writing a mod](docs/writing-a-mod.md), [releasing](docs/releasing.md) |
@@ -160,14 +159,6 @@ Every game address VIper uses is checked against the supported executable by sho
 signatures; a mismatch is a refusal, never a guess. Pull requests should keep that rule, come with
 tests, and add an example when they add a feature.
 
-## Credits
+## License
 
-The game runs on [**VIctory**](https://github.com/Marvisak/VIctory) by Marvisak and its
-contributors, as built by [**AnyXboxX**](https://github.com/LooperSalty/AnyXboxX) (LooperSalty),
-which gathers fixes from [fxceless/victory-fork](https://github.com/fxceless/victory-fork) and
-others (its `THIRD_PARTY.md` credits each author). `viper.exe` carries their code unmodified, under
-the GPL-3.0; `viper --license` says where the exact source is.
-
-**License:** VIper is [LGPL-2.1-or-later](LICENSE); contributions are accepted under the same
-terms. `viper.exe` links VIctory as AnyXboxX builds it (GPL-3.0-or-later), so that program as a whole is
-GPL-3.0-or-later. The menu font is DejaVu Sans (`crates/viper/menu/DejaVu-LICENSE`).
+VIper is [LGPL-2.1-or-later](LICENSE); contributions are accepted under the same terms. The menu font is DejaVu Sans (`crates/viper/menu/DejaVu-LICENSE`).

@@ -147,4 +147,6 @@ Le menu se compile à part, voir [menu/README.md](menu/README.md). Architecture 
 
 ## Licence
 
+enVI est basé sur l'ancien projet Jaxe, qui n'existe plus.
+
 GPL-3.0, voir [LICENSE](LICENSE). Les composants tiers fournis dans les releases (AMD FidelityFX, D3D12 Agility SDK) gardent leur propre licence. Projet indépendant, sans lien avec Microsoft ni AMD.

@@ -13,7 +13,7 @@ $Ini = Join-Path $Root 'jaxe.ini'
 # Settings saved by an older release (under the previous name) carry over once.
 $LegacyIni = Join-Path $Root ('vic' + 'tory.ini')
 if (-not (Test-Path -LiteralPath $Ini) -and (Test-Path -LiteralPath $LegacyIni)) { Copy-Item -LiteralPath $LegacyIni $Ini }
-$Repo = 'eikkapine/jaxe'
+$Repo = 'realKarasu/enVI'
 # The title's executable and title ID come from the game folder's own MicrosoftGame.Config, so any title
 # folder the player picks works; nothing title-specific is written here.
 function Read-TitleInfo($dir) {
