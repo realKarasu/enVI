@@ -21,6 +21,8 @@ use super::xasync::{E_INVALIDARG, E_NOTIMPL};
 use super::xgameruntime::{HRESULT, S_OK};
 use crate::{HleExport, HleModule};
 
+mod dualsense;
+
 /// The documented errors.
 pub const DEVICE_DISCONNECTED: HRESULT = 0x838A_0001_u32 as i32;
 pub const DEVICE_NOT_FOUND: HRESULT = 0x838A_0002_u32 as i32;
@@ -1635,6 +1637,10 @@ mod host {
     pub(super) struct Host {
         bus: Bus,
         empty_until: [Option<Instant>; PADS],
+        /// DualSense pads read from HID, started on the first look.
+        dualsense: Option<Option<dualsense::Pads>>,
+        /// The DualSense standing in each slot XInput leaves empty.
+        dualsense_at: [Option<std::sync::Arc<dualsense::Pad>>; PADS],
         mouse_locked: bool,
         just_locked: bool,
         toggle_was_down: bool,
@@ -1646,6 +1652,41 @@ mod host {
     }
 
     impl Host {
+        fn xinput(&mut self, slot: usize) -> Option<PadState> {
+            if self.empty_until[slot].is_some_and(|until| Instant::now() < until) {
+                return None;
+            }
+            let mut state = XINPUT_STATE::default();
+            // SAFETY: room for the state.
+            if unsafe { XInputGetState(slot as u32, &mut state) } != 0 {
+                self.empty_until[slot] = Some(Instant::now() + EMPTY_SLOT_RECHECK);
+                return None;
+            }
+            self.empty_until[slot] = None;
+            Some(convert(&state.Gamepad))
+        }
+
+        /// A DualSense for a slot XInput leaves empty: the one it already
+        /// has, or the first live pad no other slot holds.
+        fn dualsense(&mut self, slot: usize) -> Option<PadState> {
+            let pads = self
+                .dualsense
+                .get_or_insert_with(|| dualsense::enabled().then(dualsense::Pads::start))
+                .as_ref()?;
+            if self.dualsense_at[slot].as_ref().is_some_and(|p| !p.alive()) {
+                self.dualsense_at[slot] = None;
+            }
+            if self.dualsense_at[slot].is_none() {
+                let free = pads.live().into_iter().find(|p| {
+                    !self.dualsense_at.iter().flatten().any(|held| std::sync::Arc::ptr_eq(held, p))
+                })?;
+                free.assign(slot);
+                tracing::info!(slot, "DualSense takes pad slot");
+                self.dualsense_at[slot] = Some(free);
+            }
+            self.dualsense_at[slot].as_ref()?.state()
+        }
+
         fn set_mouse_locked(&mut self, locked: bool, hwnd: Option<HWND>) {
             if self.mouse_locked == locked {
                 return;
@@ -1680,18 +1721,13 @@ mod host {
 
     impl Source for Host {
         fn pad(&mut self, slot: usize) -> Option<PadState> {
-            if self.empty_until[slot].is_some_and(|until| Instant::now() < until) {
-                return None;
-            }
-            let mut state = XINPUT_STATE::default();
-            // SAFETY: room for the state.
-            if unsafe { XInputGetState(slot as u32, &mut state) } != 0 {
-                self.empty_until[slot] = Some(Instant::now() + EMPTY_SLOT_RECHECK);
-                return None;
-            }
-            self.empty_until[slot] = None;
-            #[allow(unused_mut)]
-            let mut pad = convert(&state.Gamepad);
+            let mut pad = match self.xinput(slot) {
+                Some(pad) => {
+                    self.dualsense_at[slot] = None;
+                    pad
+                }
+                None => self.dualsense(slot)?,
+            };
             // The scripted keys (`JAXE_KEYS`) also press the first
             // pad's buttons, by the stand-in pad's table: with a real pad
             // connected the stand-in is not there, and a title that listens
@@ -1735,6 +1771,10 @@ mod host {
                 wLeftMotorSpeed: low,
                 wRightMotorSpeed: high,
             };
+            if let Some(pad) = &self.dualsense_at[slot] {
+                pad.rumble(low, high);
+                return;
+            }
             // SAFETY: a valid vibration; an empty slot just fails.
             unsafe { XInputSetState(slot as u32, &speeds) };
         }
