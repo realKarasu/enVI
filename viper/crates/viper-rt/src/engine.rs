@@ -1819,6 +1819,68 @@ pub unsafe fn can_take_weapon(ped: usize, hash: u32) -> bool {
     inv != 0 && info != 0 && game_fn!(g::INV_CAN_ADD_WEAPON, fn(usize, usize, u8) -> bool)(inv + inv::QUERY, info, 0)
 }
 
+/// What a lifted carry-limit field holds above its own value. The game's limits are a few weapons
+/// (and there are fewer weapons of any kind than this), so a lifted limit is never reached, and
+/// a field in `CARRY_LIFT..2 * CARRY_LIFT` is known to be lifted by whoever finds it: any copy of
+/// any mod can put the game's value back, even if the one that lifted it is gone.
+pub const CARRY_LIFT: i32 = 0x100;
+
+/// Every carry-limit field of an inventory's query object: the limits, the kind-2/3 defaults the
+/// inventory's reset puts back, and their maxima. All are lifted together, so a reset (which
+/// clamps to the maximum and drops the weapons beyond the new limit) keeps the limit lifted.
+const CARRY_FIELDS: [usize; 7] = [
+    inv::CARRY_LIMITS[0],
+    inv::CARRY_LIMITS[1],
+    inv::CARRY_LIMITS[2],
+    inv::CARRY_DEFAULTS[0],
+    inv::CARRY_DEFAULTS[1],
+    inv::CARRY_MAXIMA[0],
+    inv::CARRY_MAXIMA[1],
+];
+
+/// `v` with the lift taken off (the game's own value), or `None` for a value that isn't a limit
+/// VIper knows (negative or far above any lift).
+pub const fn carry_unlifted(v: i32) -> Option<i32> {
+    match v {
+        0..CARRY_LIFT => Some(v),
+        CARRY_LIFT..0x200 => Some(v - CARRY_LIFT),
+        _ => None,
+    }
+}
+
+/// Whether the ped's weapon carry limits are lifted (`None` without an inventory).
+///
+/// # Safety
+/// `ped` must be a live `CPed`.
+pub unsafe fn carry_limits_lifted(ped: usize) -> Option<bool> {
+    let inventory = inventory(ped);
+    if !plausible(inventory) {
+        return None;
+    }
+    let q = inventory + inv::QUERY;
+    Some(inv::CARRY_LIMITS.iter().any(|&f| rd::<i32>(q + f) >= CARRY_LIFT && carry_unlifted(rd(q + f)).is_some()))
+}
+
+/// Lifts (`true`) or restores (`false`) the ped's weapon carry limits: how many weapons of each
+/// carry kind it may hold (the "one per wheel slot" rule). Idempotent; `false` without an
+/// inventory.
+///
+/// # Safety
+/// `ped` must be a live `CPed`.
+pub unsafe fn set_carry_limits_lifted(ped: usize, lifted: bool) -> bool {
+    let inventory = inventory(ped);
+    if !plausible(inventory) {
+        return false;
+    }
+    let q = inventory + inv::QUERY;
+    for f in CARRY_FIELDS {
+        if let Some(v) = carry_unlifted(rd::<i32>(q + f)) {
+            wr(q + f, if lifted { v + CARRY_LIFT } else { v });
+        }
+    }
+    true
+}
+
 /// Shows a short message on screen. `false` if the game's message queue isn't up.
 pub fn show_text(text: &str) -> bool {
     // SAFETY: the queue global is pinned by a verified read site.
@@ -2901,4 +2963,20 @@ pub fn set_looped_particle_evolution(handle: u32, evo_hash: u32, value: f32) {
         return;
     }
     game_fn!(g::PTFX_LOOPED_SET_EVOLUTION, fn(u32, u32, f32))(handle, evo_hash, value);
+}
+
+#[cfg(test)]
+mod carry_tests {
+    use super::{carry_unlifted, CARRY_LIFT};
+
+    #[test]
+    fn a_lift_is_recognised_and_undone() {
+        for v in [0, 1, 2, 10, CARRY_LIFT - 1] {
+            assert_eq!(carry_unlifted(v), Some(v));
+            assert_eq!(carry_unlifted(v + CARRY_LIFT), Some(v));
+        }
+        assert_eq!(carry_unlifted(-1), None);
+        assert_eq!(carry_unlifted(2 * CARRY_LIFT), None);
+        assert_eq!(carry_unlifted(i32::MAX), None);
+    }
 }
