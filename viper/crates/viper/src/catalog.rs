@@ -155,6 +155,44 @@ pub fn search<'a>(list: &'a [VehicleModel], query: &str) -> Vec<&'a VehicleModel
     ranked.into_iter().map(|(_, v)| v).collect()
 }
 
+/// Searches weapon models for `query`, case-insensitively, best match first:
+/// 1. the weapon name equals the query;
+/// 2. the name or group starts with the query;
+/// 3. every word of the query appears in the name or group;
+/// 4. the query is a prefix of the weapon hash in hex.
+///
+/// An empty query matches everything, in the list's order.
+pub fn search_weapons<'a>(list: &'a [WeaponModel], query: &str) -> Vec<&'a WeaponModel> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return list.iter().collect();
+    }
+    let words: Vec<&str> = q.split_whitespace().collect();
+    let hex = q.strip_prefix("0x").unwrap_or(&q);
+    let mut ranked: Vec<(u8, &WeaponModel)> = list
+        .iter()
+        .filter_map(|w| {
+            let name = w.name.to_lowercase();
+            let group = w.group.to_lowercase();
+            let combined = alloc::format!("{name} {group}");
+            let rank = if name == q {
+                0
+            } else if name.starts_with(&q) || group.starts_with(&q) {
+                1
+            } else if words.iter().all(|word| combined.contains(word)) {
+                2
+            } else if hex.len() >= 4 && alloc::format!("{:08x}", w.weapon.hash()).starts_with(hex) {
+                3
+            } else {
+                return None;
+            };
+            Some((rank, w))
+        })
+        .collect();
+    ranked.sort_by_key(|&(rank, _)| rank);
+    ranked.into_iter().map(|(_, w)| w).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -219,5 +257,28 @@ mod tests {
     #[test]
     fn empty_query_lists_all() {
         assert_eq!(search(&catalog(), " ").len(), catalog().len());
+    }
+
+    #[test]
+    fn weapon_search_ranks_name_group_and_hash() {
+        let w = |hash: u32, name: &str, group: &str| WeaponModel {
+            weapon: Weapon::from_hash(hash),
+            name: name.into(),
+            group: group.into(),
+            group_hash: 0,
+            order: 0,
+        };
+        let list = alloc::vec![
+            w(0x1111_2222, "Combat Pistol", "Pistol"),
+            w(0x3333_4444, "Pistol", "Pistol"),
+            w(0x5555_6666, "Assault Rifle", "Rifle"),
+            w(0x7777_8888, "Pump Shotgun", "Shotgun"),
+        ];
+        let labels = |m: Vec<&WeaponModel>| m.into_iter().map(|w| w.name.clone()).collect::<Vec<_>>();
+        assert_eq!(labels(search_weapons(&list, "pistol")), ["Pistol", "Combat Pistol"]);
+        assert_eq!(labels(search_weapons(&list, "rifle")), ["Assault Rifle"]);
+        assert_eq!(labels(search_weapons(&list, "shot pump")), ["Pump Shotgun"]);
+        assert_eq!(labels(search_weapons(&list, "0x555566")), ["Assault Rifle"]);
+        assert_eq!(search_weapons(&list, "  ").len(), 4);
     }
 }

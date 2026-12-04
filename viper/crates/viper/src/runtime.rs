@@ -664,6 +664,10 @@ impl Runtime {
         }
 
         let game = Game::new(&self.state, now);
+        // Continuously block phone & pause map while menu is open so Up/Esc never leak through
+        // even without SHVI or between SHVI ticks.
+        crate::controls::disable_with_related_raw(crate::controls::PHONE);
+        crate::controls::disable_with_related_raw(crate::controls::FRONTEND_PAUSE);
         let pad_inputs = poll_pad_nav(&game, &mut mr.pad);
         {
             let MenuRuntime { handler, menu, .. } = mr;
