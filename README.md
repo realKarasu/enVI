@@ -147,4 +147,4 @@ Le menu se compile à part, voir [menu/README.md](menu/README.md). Architecture 
 
 ## Licence
 
-GPL-3.0, voir [LICENSE](LICENSE). Basé sur le projet open source VIctory (GPL-3.0). Les composants tiers fournis dans les releases (AMD FidelityFX, D3D12 Agility SDK) gardent leur propre licence. Projet indépendant, sans lien avec Microsoft ni AMD.
+GPL-3.0, voir [LICENSE](LICENSE). Les composants tiers fournis dans les releases (AMD FidelityFX, D3D12 Agility SDK) gardent leur propre licence. Projet indépendant, sans lien avec Microsoft ni AMD.
