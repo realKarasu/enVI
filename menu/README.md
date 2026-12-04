@@ -1,6 +1,6 @@
 # enVI mod menu: source
 
-**Public repository** ([realKarasu/enVI-menu](https://github.com/realKarasu/enVI-menu)), companion of [realKarasu/enVI](https://github.com/realKarasu/enVI). This is the source of the enVI menu the launcher installs into the game folder:
+Part of [realKarasu/enVI](https://github.com/realKarasu/enVI). This is the source of the enVI menu the launcher installs into the game folder:
 
 | File in the game folder | Built from |
 |---|---|
