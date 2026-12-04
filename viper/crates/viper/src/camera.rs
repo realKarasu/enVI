@@ -161,6 +161,14 @@ impl Camera {
         self.set_rotation(look_at(from, to))
     }
 
+    /// Turns the camera to look along `dir` (a non-zero direction vector in world space).
+    pub fn set_look_direction(self, dir: Vec3) -> Result<()> {
+        if !finite(dir) || dir.length() < 1e-6 {
+            return Err(Error::InvalidArgument("non-finite or zero look direction"));
+        }
+        self.set_rotation(look_at(Vec3::ZERO, dir))
+    }
+
     /// The vertical field of view in degrees (1 to 130).
     pub fn set_fov(self, fov: f32) -> Result<()> {
         if !(1.0..=130.0).contains(&fov) {

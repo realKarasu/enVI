@@ -141,6 +141,21 @@ pub fn disable(_: &Game<'_>, control: Control) {
     unsafe { raw::call(&cmd::DISABLE_CONTROL_ACTION, &a, 0) };
 }
 
+/// Like [`disable`], but also disables related actions bound to the same input (`disableRelatedActions = true`).
+pub fn disable_with_related(_: &Game<'_>, control: Control) {
+    disable_with_related_raw(control);
+}
+
+/// Thread-safe internal helper: `DISABLE_CONTROL_ACTION` takes its own engine locks, so the
+/// runtime can call it on every hook tick to keep menu-conflicting controls (Up/phone, Esc/map)
+/// continuously blocked without gaps.
+pub(crate) fn disable_with_related_raw(control: Control) {
+    let mut a = Args::new();
+    a.i32(PAD).u32(control.0).bool(true);
+    // SAFETY: (i32 pad, u32 control, bool); verified lock-protected in the game.
+    unsafe { raw::call(&cmd::DISABLE_CONTROL_ACTION, &a, 0) };
+}
+
 /// Enables a disabled control action again.
 pub fn enable(_: &Game<'_>, control: Control) {
     let mut a = Args::new();

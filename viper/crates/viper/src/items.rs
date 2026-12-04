@@ -31,6 +31,8 @@ pub struct Item(u32);
 impl Item {
     /// "Body Armor", a consumable the player puts on from the inventory.
     pub const BODY_ARMOR: Item = Item(g::ITEM_BODY_ARMOR);
+    /// Cash currency (`CURRENCY_CASH`, `joaat("CURRENCY_CASH")`), stored in the player's inventory.
+    pub const CURRENCY_CASH: Item = Item(0x7C40_7083);
 
     pub const fn from_hash(hash: u32) -> Self {
         Self(hash)
@@ -54,6 +56,8 @@ pub struct ItemInfo {
 
 /// The most of one item given or taken in one call.
 pub const MAX_COUNT: u32 = 10_000;
+/// The most cash added in one [`Ped::give_cash`] call.
+pub const MAX_CASH_AMOUNT: u32 = 10_000_000;
 
 impl Game<'_> {
     /// The definition of `item`, `None` if the game has no such item.
@@ -147,6 +151,27 @@ impl Ped<'_> {
     pub fn give_armour(&self, count: u32) -> Result<()> {
         self.give_item(Item::BODY_ARMOR, count)
     }
+
+    /// How much cash (`CURRENCY_CASH`) the ped carries in their inventory.
+    pub fn cash(&self) -> Result<u32> {
+        self.item_count(Item::CURRENCY_CASH)
+    }
+
+    /// Adds `amount` cash (`CURRENCY_CASH`) to the ped's inventory (lands on a later frame and
+    /// updates the HUD balance).
+    pub fn give_cash(&self, amount: u32) -> Result<()> {
+        if amount == 0 || amount > MAX_CASH_AMOUNT {
+            return Err(Error::InvalidArgument("a cash amount from 1 to 10000000"));
+        }
+        engine::item_def(Item::CURRENCY_CASH.0).ok_or(Error::NotFound)?;
+        let inv = self.inventory()?;
+        // SAFETY: a live ped's inventory and the verified `CURRENCY_CASH` item definition.
+        if unsafe { engine::give_items(inv, Item::CURRENCY_CASH.0, amount) } {
+            Ok(())
+        } else {
+            Err(Error::Refused("the wallet couldn't accept more cash"))
+        }
+    }
 }
 
 #[cfg(test)]
@@ -156,6 +181,7 @@ mod tests {
     #[test]
     fn items_by_hash() {
         assert_eq!(Item::BODY_ARMOR.hash(), 0xA4D3_299C);
+        assert_eq!(Item::CURRENCY_CASH.hash(), viper_rt::hash::joaat("CURRENCY_CASH"));
         assert_eq!(Item::from_hash(5), Item(5));
     }
 }

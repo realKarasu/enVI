@@ -135,6 +135,8 @@ struct Abilities {
     infinite_stamina: bool,
     /// Sprint multiplier, when set.
     run: Option<f32>,
+    /// Weapon carry limits lifted ([`Player::set_weapon_slot_limit`]`(false)`).
+    carry_lifted: bool,
     /// The ped they were last applied to, and when.
     ped: usize,
     slot: u32,
@@ -143,7 +145,7 @@ struct Abilities {
 
 impl Abilities {
     fn any(&self) -> bool {
-        self.infinite_ammo || self.infinite_stamina || self.run.is_some()
+        self.infinite_ammo || self.infinite_stamina || self.run.is_some() || self.carry_lifted
     }
 
     /// Applies what is on to `ped` (live).
@@ -156,6 +158,10 @@ impl Abilities {
         }
         if let Some(m) = self.run {
             engine::set_run_multiplier(ped, m);
+        }
+        if self.carry_lifted && engine::carry_limits_lifted(ped) == Some(false) {
+            engine::set_carry_limits_lifted(ped, true);
+            crate::log!("weapon slot limit lifted on the player ped");
         }
     }
 }
@@ -1126,6 +1132,39 @@ impl Player<'_> {
         }
         self.keep(|a| a.infinite_ammo = on);
         Ok(())
+    }
+
+    /// Turns the weapon slot limit on (`true`, the game's rule) or off (`false`).
+    ///
+    /// With the limit off the inventory takes every weapon, and any of them can be drawn with
+    /// [`Ped::select_weapon`]. Kept on the player's ped across deaths and character changes until
+    /// turned back on.
+    pub fn set_weapon_slot_limit(&self, enabled: bool) -> Result<()> {
+        let ped = self.live()?;
+        // SAFETY: `live` checked the ped.
+        if !unsafe { engine::set_carry_limits_lifted(ped, !enabled) } {
+            return Err(Error::NoInventory);
+        }
+        if enabled {
+            let (old, old_slot) = {
+                let s = self.state.borrow();
+                (s.abilities.ped, s.abilities.slot)
+            };
+            if old != ped && old != 0 && Pool::Peds.slot_of(old) == Some(old_slot) {
+                // SAFETY: the slot check proved `old` is still the same live ped.
+                unsafe { engine::set_carry_limits_lifted(old, false) };
+            }
+        }
+        self.keep(|a| a.carry_lifted = !enabled);
+        crate::log!("weapon slot limit {}", if enabled { "on" } else { "off" });
+        Ok(())
+    }
+
+    /// Whether the weapon slot limit applies to the player (`false` when lifted).
+    pub fn weapon_slot_limit(&self) -> Result<bool> {
+        let ped = self.live()?;
+        // SAFETY: `live` checked the ped.
+        unsafe { engine::carry_limits_lifted(ped) }.map(|lifted| !lifted).ok_or(Error::NoInventory)
     }
 
     /// Whether infinite ammo is on (as set with [`Player::set_infinite_ammo`]).
