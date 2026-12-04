@@ -39,6 +39,7 @@ mod clothing_data;
 mod cast_data;
 mod clock;
 mod custom;
+mod extras;
 #[allow(dead_code)] // ped and mod-name tables kept for when body parts are mapped
 mod gen_data;
 #[allow(dead_code)]
@@ -157,6 +158,28 @@ fn register(m: &mut Mod) {
         viper::log!("never wanted: {}", if on { "on" } else { "off" });
         Ok(())
     });
+
+    m.action("tp_waypoint", Key::F10, |g| {
+        g.player()?.teleport_to_waypoint()?;
+        say(g, "Teleporting to the waypoint");
+        Ok(())
+    });
+
+    m.action("vehicle_boost", Key::F11, |g| {
+        with_vehicle(g, |v| v.boost(BOOST_SPEED))?;
+        say(g, "Boost");
+        Ok(())
+    });
+
+    m.action("vehicle_repair", Key::F12, |g| {
+        with_vehicle(g, |v| {
+            v.repair()?;
+            let _ = v.set_dirt(0.0);
+            Ok(())
+        })?;
+        say(g, "Repaired & cleaned");
+        Ok(())
+    });
 }
 
 /// Spawns `model` ahead of the player and seats them in it.
@@ -251,24 +274,41 @@ const ANIMS: u32 = 31;
 const PLAYER_CAST: u32 = 40;
 /// World > Chaos > Try an effect.
 const CHAOS_FX: u32 = 41;
+/// Weapons > Search all weapons (searchable).
+const WEAPON_SEARCH: u32 = 42;
+/// Vehicle > Saved vehicles.
+const GARAGE: u32 = 43;
+/// Vehicle > Saved vehicles > Garage N.
+const GARAGE_SLOT: u32 = 44;
 const MAIN_PLAYER: usize = 0;
 const MAIN_VEHICLE: usize = 1;
 const MAIN_WEAPONS: usize = 2;
 const MAIN_SPOONER: usize = 3;
 const MAIN_WORLD: usize = 4;
 const MAIN_ANIMS: usize = 5;
-const PLAYER_STRIP: usize = 5;
-const PLAYER_MODEL: usize = 6;
-const PLAYER_SCALE: usize = 7;
-const PLAYER_MONEY: usize = 8;
+const PLAYER_HEAL: usize = 0;
+const PLAYER_ARMOR: usize = 1;
+const PLAYER_INVINCIBLE: usize = 2;
+const PLAYER_STAMINA: usize = 3;
+const PLAYER_RUN: usize = 4;
+const PLAYER_SUPER_JUMP: usize = 5;
+const PLAYER_NEVER_WANTED: usize = 6;
+const PLAYER_POLICE_IGNORE: usize = 7;
+const PLAYER_STRIP: usize = 8;
+const PLAYER_MODEL: usize = 9;
+const PLAYER_SCALE: usize = 10;
+const PLAYER_RESTORE_ALL: usize = 11;
+const PLAYER_MONEY: usize = 12;
 // Weapons page rows.
-const W_INDIVIDUAL: usize = 0;
-const W_LOADOUTS: usize = 1;
-const W_GIVE_ALL: usize = 2;
-const W_REMOVE_ALL: usize = 3;
-const W_REFILL: usize = 4;
-const W_INFINITE: usize = 5;
-const W_NO_RELOAD: usize = 6;
+const W_SEARCH: usize = 0;
+const W_INDIVIDUAL: usize = 1;
+const W_LOADOUTS: usize = 2;
+const W_GIVE_ALL: usize = 3;
+const W_REMOVE_ALL: usize = 4;
+const W_REFILL: usize = 5;
+const W_NO_LIMIT: usize = 6;
+const W_INFINITE: usize = 7;
+const W_NO_RELOAD: usize = 8;
 // One weapon's page rows (Attachments and Tints & Camo follow when the gun has any).
 const W1_EQUIP: usize = 0;
 const W1_REMOVE: usize = 1;
@@ -279,6 +319,10 @@ const FINISHES_ROW: &str = "Tints & Camo";
 const L_EQUIP: usize = 0;
 const L_SAVE: usize = 1;
 const L_CLEAR: usize = 2;
+// A garage slot's rows.
+const G_SPAWN: usize = 0;
+const G_SAVE: usize = 1;
+const G_CLEAR: usize = 2;
 /// Set model rows before the characters: restore.
 const MODELS_FIRST: usize = 1;
 const WORLD_TELEPORT: usize = 0;
@@ -308,19 +352,19 @@ const SLOW: f32 = 0.3;
 /// The radius "Clear area" clears, in metres.
 const CLEAR_RADIUS: f32 = 60.0;
 const VEHICLE_SPAWN: usize = 0;
+const VEHICLE_GARAGE: usize = 1;
 // The ported Genesis G80 Sport row is shelved (user, 2026-11-29): not in the menu, MID or HIGH.
-const VEHICLE_REPAIR: usize = 1;
-const VEHICLE_INVINCIBLE: usize = 2;
-const VEHICLE_BOOST: usize = 3;
-const VEHICLE_FLIP: usize = 4;
-const VEHICLE_CUSTOMISE: usize = 5;
+const VEHICLE_REPAIR: usize = 2;
+const VEHICLE_AUTO_REPAIR: usize = 3;
+const VEHICLE_INVINCIBLE: usize = 4;
+const VEHICLE_BOOST: usize = 5;
+const VEHICLE_FLIGHT: usize = 6;
+const VEHICLE_RAM: usize = 7;
+const VEHICLE_FLIP: usize = 8;
+const VEHICLE_CUSTOMISE: usize = 9;
+const VEHICLE_DELETE: usize = 10;
 /// The speed "Boost" sends the vehicle forward at, in m/s (about 180 km/h).
 const BOOST_SPEED: f32 = 50.0;
-const PLAYER_HEAL: usize = 0;
-const PLAYER_INVINCIBLE: usize = 1;
-const PLAYER_STAMINA: usize = 2;
-const PLAYER_RUN: usize = 3;
-const PLAYER_NEVER_WANTED: usize = 4;
 /// The sprint multiplier of "Fast run".
 const FAST_RUN: f32 = 1.5;
 // Money page rows.
@@ -370,6 +414,13 @@ struct TrainerMenu {
     parts_finishes: bool,
     arsenal: arsenal::Shared,
     loadout_open: usize,
+    /// Searchable weapon catalog (flattened `WeaponModel`s) and currently displayed matches.
+    weapon_catalog: Vec<WeaponModel>,
+    weapon_search_listed: Vec<(Weapon, String)>,
+    weapon_search_query: String,
+    /// Extra features state (garage, auto-repair, flight, traffic ram, super jump).
+    extras: extras::Shared,
+    garage_open: usize,
     /// The weather types on the weather page after "Natural", in row order.
     weathers: Vec<u32>,
     money: money::Shared,
@@ -477,6 +528,8 @@ impl TrainerMenu {
     fn player_page(&self, g: &Game<'_>) -> Result<Page> {
         let me = g.player()?;
         let never_wanted = g.max_wanted_level() == 0;
+        let police_ignore = me.ignored_by_police().unwrap_or(false);
+        let super_jump = self.extras.borrow().super_jump;
         let who = self.character_label(g);
         let pct = (self.scale.borrow().scale * 100.0 + 0.5) as u32;
         Ok(Page::new(
@@ -484,15 +537,20 @@ impl TrainerMenu {
             who,
             alloc::vec![
                 Row::action("Heal").description("Full health; gets you up if you're down."),
+                Row::action("Give body armor").description("Adds a body armor item to your inventory."),
                 Row::toggle("Invincible", me.is_invincible()?).description("You take no damage from anything."),
                 Row::toggle("Infinite stamina", me.has_infinite_stamina()?).description("Sprint and swim without tiring."),
                 Row::toggle("Fast run", me.run_speed() > 1.0).description("Sprint half again as fast."),
+                Row::toggle("Super jump", super_jump).description("High-power jump boost on foot (Space / Jump)."),
                 Row::toggle("Never wanted", never_wanted)
                     .description("Clears stars, blocks new wanted level, police ignore crimes."),
+                Row::toggle("Police ignore player", police_ignore)
+                    .description("Police ignore your crimes natively (does not require SHVI)."),
                 Row::toggle("Remove clothing", clothing::is_stripped(g, &self.clothing))
                     .description("On: strip after saving what you wear. Off: put that outfit back."),
                 Row::submenu("Set model").description("Play as Jason, Lucia or Mandy."),
                 Row::submenu("Ped scale").detail(alloc::format!("{pct}%")).description("Experimental: draw your character smaller or bigger."),
+                Row::action("Restore body & outfit").description("Resets scale to 100%, restores outfit & original character."),
                 Row::submenu("Set money").description("Add, take or set your money (cash and bank items)."),
             ],
         ))
@@ -597,20 +655,72 @@ impl TrainerMenu {
     fn load_arsenal(&mut self, g: &Game<'_>) {
         if self.arsenal_all.is_empty() {
             self.arsenal_all = arsenal::load(g);
+            self.weapon_catalog = self.arsenal_all.iter().map(|(w, _)| w.clone()).collect();
             viper::log!("weapons: {} weapons in {} categories", self.arsenal_all.len(), WEAPON_CATEGORIES.len());
         }
     }
 
     fn weapons_rows(&self, g: &Game<'_>) -> Vec<Row> {
-        let infinite = g.player().map(|p| p.has_infinite_ammo()).unwrap_or(false);
+        let me = g.player().ok();
+        let infinite = me.as_ref().map(|p| p.has_infinite_ammo()).unwrap_or(false);
+        let no_limit = me.as_ref().and_then(|p| p.weapon_slot_limit().ok()).is_some_and(|limited| !limited);
         alloc::vec![
+            Row::submenu("Search all weapons").detail(alloc::format!("{}", self.arsenal_all.len())).description("Type a weapon name, group, or hex hash to find it instantly."),
             Row::submenu("Individual Weapons").description("Weapons by category: give, remove, ammo, attachments."),
             Row::submenu("Saved Loadouts").description("Save the weapons you carry, and equip them again later."),
-            Row::action("Give All Weapons").description("Every weapon you can carry, with full ammo."),
+            Row::action("Give All Weapons").description("Every weapon you can carry, with full ammo (turn on No weapon slot limit for ALL)."),
             Row::action("Remove All Weapons"),
             Row::action("Refill All Ammo").description("Full ammo and clips for every weapon you carry."),
+            Row::toggle("No weapon slot limit", no_limit).description("Lifts GTA VI's carry limit so you can carry every weapon at once."),
             Row::toggle("Infinite Ammo", infinite).description("Shots use no ammo; reserve never runs out."),
             Row::toggle("No Reload", arsenal::no_reload_on(&self.arsenal)).description("Keeps the clip in your hand full from your reserve."),
+        ]
+    }
+
+    fn weapon_search_rows(&mut self, g: &Game<'_>, query: &str) -> Vec<Row> {
+        let found = catalog::search_weapons(&self.weapon_catalog, query);
+        self.weapon_search_listed = found.iter().map(|w| (w.weapon, w.label())).collect();
+        if self.weapon_search_listed.is_empty() {
+            return alloc::vec![Row::action("No weapons match").description("Try another name, group or hex hash.")];
+        }
+        let me = g.player().ok();
+        found
+            .into_iter()
+            .map(|w| {
+                let have = me.as_ref().is_some_and(|p| p.has_weapon(w.weapon).unwrap_or(false));
+                let detail = if have {
+                    String::from("owned")
+                } else if !w.group.is_empty() {
+                    w.group.clone()
+                } else {
+                    String::new()
+                };
+                Row::submenu(w.label()).detail(detail).description("Type to search (Shift+W/S for W, S); Enter opens weapon options.")
+            })
+            .collect()
+    }
+
+    fn garage_rows(&self, g: &Game<'_>) -> Vec<Row> {
+        (0..extras::GARAGE_SLOTS)
+            .map(|i| {
+                let detail = extras::saved_vehicle(g, i)
+                    .map(|(_, name)| name)
+                    .unwrap_or_else(|| String::from("empty"));
+                Row::submenu(alloc::format!("Garage {}", i + 1))
+                    .detail(detail)
+                    .description("Save your current vehicle or spawn your saved favorite.")
+            })
+            .collect()
+    }
+
+    fn garage_slot_rows(&self, g: &Game<'_>) -> Vec<Row> {
+        let detail = extras::saved_vehicle(g, self.garage_open)
+            .map(|(_, name)| name)
+            .unwrap_or_else(|| String::from("empty"));
+        alloc::vec![
+            Row::action("Spawn saved vehicle").detail(detail).description("Spawns this saved vehicle ahead of you."),
+            Row::action("Save current vehicle here").description("Saves the model of the vehicle you're currently in."),
+            Row::action("Clear"),
         ]
     }
 
@@ -812,7 +922,8 @@ impl TrainerMenu {
             VEH_CUSTOM | CUST_PARTS | CUST_SLOT | CUST_PAINT | CUST_PERF | CUST_DUR | CUST_LIGHTS | CUST_UNNAMED => {
                 self.custom_st.borrow().status.clone()
             }
-            WEAPONS | WEAPON_LIST | WEAPON_ONE | WEAPON_PARTS | LOADOUTS | LOADOUT_SLOT => self.arsenal.borrow().status.clone(),
+            WEAPONS | WEAPON_LIST | WEAPON_ONE | WEAPON_PARTS | LOADOUTS | LOADOUT_SLOT | WEAPON_SEARCH => self.arsenal.borrow().status.clone(),
+            VEHICLE | GARAGE | GARAGE_SLOT => self.extras.borrow().status.clone(),
             CHAOS | CHAOS_FX => self.chaos.borrow().status.clone(),
             ANIMS => self.anims.borrow().status.clone(),
             _ => String::new(),
@@ -842,10 +953,11 @@ impl TrainerMenu {
             VEH_CUSTOM | CUST_PARTS | CUST_SLOT | CUST_PAINT | CUST_PERF | CUST_DUR | CUST_LIGHTS | CUST_UNNAMED => {
                 self.custom_st.borrow().version
             }
-            WEAPONS | WEAPON_LIST | WEAPON_ONE | WEAPON_PARTS | LOADOUTS | LOADOUT_SLOT => self.arsenal.borrow().version,
+            WEAPONS | WEAPON_LIST | WEAPON_ONE | WEAPON_PARTS | LOADOUTS | LOADOUT_SLOT | WEAPON_SEARCH => self.arsenal.borrow().version,
             CHAOS | CHAOS_FX => self.chaos.borrow().version,
             ANIMS => self.anims.borrow().version,
-            VEHICLE => with_vehicle(g, |_| Ok(())).is_ok() as u32,
+            VEHICLE => ((with_vehicle(g, |_| Ok(())).is_ok() as u32) << 16) ^ self.extras.borrow().version,
+            GARAGE | GARAGE_SLOT => self.extras.borrow().version,
             TIME => g.clock_seconds() / 60,
             _ => return,
         };
@@ -872,6 +984,10 @@ impl TrainerMenu {
             TIME => self.time_rows(g),
             WEAPONS => self.weapons_rows(g),
             WEAPON_LIST => self.weapon_list_rows(g),
+            WEAPON_SEARCH => {
+                let q = self.weapon_search_query.clone();
+                self.weapon_search_rows(g, &q)
+            }
             LOADOUTS => self.loadouts_rows(g),
             WEAPON_ONE => self.weapon_rows(g),
             WEAPON_PARTS => self.parts_rows(g),
@@ -879,7 +995,9 @@ impl TrainerMenu {
             CHAOS => self.chaos_rows(),
             CHAOS_FX => self.chaos_fx_rows(g),
             ANIMS => self.anim_rows(),
-            VEHICLE => Self::vehicle_page(g).rows,
+            VEHICLE => self.vehicle_page(g).rows,
+            GARAGE => self.garage_rows(g),
+            GARAGE_SLOT => self.garage_slot_rows(g),
             _ => return,
         };
         let status = self.status_of(id);
@@ -944,19 +1062,24 @@ fn with_vehicle<T>(g: &Game<'_>, f: impl FnOnce(&viper::Vehicle<'_>) -> Result<T
 }
 
 impl TrainerMenu {
-    /// The vehicle page, showing what is on now.
-    /// The vehicle page: Spawn, then (only while you're in a vehicle) what works on it.
-    fn vehicle_page(g: &Game<'_>) -> Page {
+    /// The vehicle page: Spawn & Saved vehicles, then (while in a vehicle) what works on it.
+    fn vehicle_page(&self, g: &Game<'_>) -> Page {
+        let ex = self.extras.borrow();
         let mut rows = alloc::vec![
             Row::submenu("Spawn vehicle").description("Pick a class, then a vehicle to spawn next to you."),
+            Row::submenu("Saved vehicles").description("Quick garage: save your favorite vehicles and respawn them anytime."),
         ];
         if let Ok(invincible) = with_vehicle(g, |v| v.is_invincible()) {
             rows.extend([
-                Row::action("Repair & clean").description("Fixes the vehicle you're in."),
+                Row::action("Repair & clean").description("Fixes and washes the vehicle you're in (Hotkey: F12)."),
+                Row::toggle("Auto-repair & clean", ex.auto_repair).description("Continuously keeps your vehicle repaired and spotless."),
                 Row::toggle("Invincible vehicle", invincible).description("The vehicle you're in takes no damage."),
-                Row::action("Boost").description("Shoots it forward."),
+                Row::action("Boost").description("Shoots it forward (Hotkey: F11)."),
+                Row::toggle("Vehicle flight", ex.veh_flight).description("Fly any vehicle (Drive/Steer, Space/Handbrake up, Ctrl down, Shift turbo)."),
+                Row::toggle("Traffic ram", ex.traffic_ram).description("Shoves nearby traffic out of your way while driving."),
                 Row::action("Flip upright").description("Puts it back on its wheels."),
                 Row::submenu("Customise").description("Parts, reset to stock, condition, performance, lights and doors, more."),
+                Row::action("Delete vehicle").description("Safely warps you out and removes the vehicle you're in."),
             ]);
         }
         Page::new(VEHICLE, "Vehicle", rows)
@@ -999,6 +1122,7 @@ impl MenuHandler for TrainerMenu {
     }
 
     fn tick(&mut self, g: &Game<'_>, menu: &mut Menu) {
+        self.extras.borrow_mut().last_menu_tick_ms = g.now_ms();
         // A restore whose items dropped (the ped would stay half invisible): a fresh copy of the character.
         if let Some(a) = clothing::take_broken(&self.clothing) {
             if g.player().is_ok_and(|p| p.address() == a) {
@@ -1019,13 +1143,21 @@ impl MenuHandler for TrainerMenu {
                 menu.push(self.player_page(g)?);
                 self.player_sig = player_sig(g, &self.clothing);
             }
-            Event::Selected { page: MAIN, row: MAIN_VEHICLE } => menu.push(Self::vehicle_page(g)),
+            Event::Selected { page: MAIN, row: MAIN_VEHICLE } => {
+                self.extras.borrow_mut().status.clear();
+                menu.push(self.vehicle_page(g));
+            }
             Event::Selected { page: MAIN, row: MAIN_WEAPONS } => {
                 self.load_arsenal(g);
                 self.arsenal.borrow_mut().status.clear();
                 menu.push(Page::new(WEAPONS, "Weapons", self.weapons_rows(g)));
             }
             Event::Selected { page: WEAPONS, row } => match row {
+                W_SEARCH => {
+                    self.weapon_search_query.clear();
+                    let rows = self.weapon_search_rows(g, "");
+                    menu.push(Page::new(WEAPON_SEARCH, "Search weapons", rows).with_search());
+                }
                 W_INDIVIDUAL => menu.push(Page::new(WEAPON_CATS, "Individual Weapons", self.weapon_category_rows())),
                 W_LOADOUTS => menu.push(Page::new(LOADOUTS, "Saved Loadouts", self.loadouts_rows(g))),
                 W_GIVE_ALL => arsenal::give_all(g, &self.arsenal, &self.arsenal_all),
@@ -1042,6 +1174,15 @@ impl MenuHandler for TrainerMenu {
                 }
                 _ => {}
             },
+            Event::Toggled { page: WEAPONS, row: W_NO_LIMIT, on } => {
+                match g.player().and_then(|me| me.set_weapon_slot_limit(!on)) {
+                    Ok(()) => arsenal::status(&self.arsenal, alloc::format!("No weapon slot limit: {}", on_off(on))),
+                    Err(e) => {
+                        revert_toggle(menu, WEAPONS, W_NO_LIMIT, on);
+                        arsenal::status(&self.arsenal, alloc::format!("No weapon slot limit: {e}"));
+                    }
+                }
+            }
             Event::Toggled { page: WEAPONS, row: W_INFINITE, on } => {
                 match g.player().and_then(|me| me.set_infinite_ammo(on)) {
                     Ok(()) => arsenal::status(&self.arsenal, alloc::format!("Infinite ammo: {}", on_off(on))),
@@ -1052,6 +1193,22 @@ impl MenuHandler for TrainerMenu {
                 }
             }
             Event::Toggled { page: WEAPONS, row: W_NO_RELOAD, on } => arsenal::set_no_reload(g, &self.arsenal, on),
+            Event::Search { page: WEAPON_SEARCH, text } => {
+                self.weapon_search_query = text;
+                let q = self.weapon_search_query.clone();
+                let rows = self.weapon_search_rows(g, &q);
+                if let Some(page) = menu.page_mut() {
+                    page.title = if q.is_empty() { String::from("Search weapons") } else { alloc::format!("Search: {q}") };
+                    page.set_rows(rows);
+                }
+            }
+            Event::Selected { page: WEAPON_SEARCH, row } => {
+                if let Some((w, name)) = self.weapon_search_listed.get(row).cloned() {
+                    self.weapon_open = Some((w, name.clone()));
+                    self.arsenal.borrow_mut().status.clear();
+                    menu.push(Page::new(WEAPON_ONE, name, self.weapon_rows(g)));
+                }
+            }
             Event::Selected { page: WEAPON_CATS, row } => {
                 if let Some(&cat) = self.cat_rows.get(row) {
                     let page = self.open_weapon_category(g, cat);
@@ -1262,25 +1419,89 @@ impl MenuHandler for TrainerMenu {
                     say(g, &alloc::format!("Weather: {name}"));
                 }
             }
+            Event::Selected { page: VEHICLE, row: VEHICLE_GARAGE } => {
+                self.extras.borrow_mut().status.clear();
+                menu.push(Page::new(GARAGE, "Saved vehicles", self.garage_rows(g)));
+            }
+            Event::Selected { page: GARAGE, row } if row < extras::GARAGE_SLOTS => {
+                self.garage_open = row;
+                self.extras.borrow_mut().status.clear();
+                menu.push(Page::new(GARAGE_SLOT, alloc::format!("Garage {}", row + 1), self.garage_slot_rows(g)));
+            }
+            Event::Selected { page: GARAGE_SLOT, row } => {
+                let slot = self.garage_open;
+                match row {
+                    G_SPAWN => match extras::saved_vehicle(g, slot) {
+                        Some((model, name)) => match spawn(g, model) {
+                            Ok(()) => extras::set_status(&self.extras, alloc::format!("Spawning {name}...")),
+                            Err(e) => extras::set_status(&self.extras, alloc::format!("Can't spawn {name}: {e}")),
+                        },
+                        None => extras::set_status(&self.extras, alloc::format!("Garage {} is empty", slot + 1)),
+                    },
+                    G_SAVE => {
+                        let res = with_vehicle(g, |v| {
+                            let name = self.vehicle_name(g, v);
+                            extras::save_current_vehicle(g, slot, &name)
+                        });
+                        let text = res.unwrap_or_else(|e| alloc::format!("Garage {}: {e}", slot + 1));
+                        extras::set_status(&self.extras, text);
+                    }
+                    G_CLEAR => {
+                        let text = extras::clear_saved_vehicle(g, slot)
+                            .unwrap_or_else(|e| alloc::format!("Garage {}: {e}", slot + 1));
+                        extras::set_status(&self.extras, text);
+                    }
+                    _ => {}
+                }
+            }
             Event::Selected { page: VEHICLE, row: VEHICLE_CUSTOMISE } => {
                 self.open_custom(g);
                 let rows = self.custom_rows(g);
                 let title = self.custom.as_ref().map_or_else(|| String::from("Customise"), |s| s.name.clone());
                 menu.push(Page::new(VEH_CUSTOM, title, rows));
             }
+            Event::Selected { page: VEHICLE, row: VEHICLE_DELETE } => {
+                let me = g.player()?;
+                if me.vehicle()?.is_some() {
+                    me.abandon_vehicle()?;
+                    extras::set_status(&self.extras, String::from("Vehicle deleted"));
+                    say(g, "Vehicle deleted");
+                }
+            }
             Event::Selected { page: VEHICLE, row } => {
                 let what = with_vehicle(g, |v| match row {
-                    VEHICLE_REPAIR => v.repair().map(|_| "Repaired"),
+                    VEHICLE_REPAIR => {
+                        v.repair()?;
+                        let _ = v.set_dirt(0.0);
+                        Ok("Repaired & cleaned")
+                    }
                     VEHICLE_FLIP => v.flip_upright().map(|_| "Flipped upright"),
                     VEHICLE_BOOST => v.boost(BOOST_SPEED).map(|_| "Boost"),
                     _ => Ok(""),
                 })?;
-                say(g, what);
+                if !what.is_empty() {
+                    say(g, what);
+                }
             }
-            Event::Toggled { page: VEHICLE, row: VEHICLE_INVINCIBLE, on } => {
-                with_vehicle(g, |v| v.set_invincible(on))?;
-                say(g, &alloc::format!("Invincible vehicle: {}", on_off(on)));
-            }
+            Event::Toggled { page: VEHICLE, row, on } => match row {
+                VEHICLE_INVINCIBLE => {
+                    with_vehicle(g, |v| v.set_invincible(on))?;
+                    say(g, &alloc::format!("Invincible vehicle: {}", on_off(on)));
+                }
+                VEHICLE_AUTO_REPAIR => {
+                    extras::set_auto_repair(g, &self.extras, on);
+                    say(g, &alloc::format!("Auto-repair & clean: {}", on_off(on)));
+                }
+                VEHICLE_FLIGHT => {
+                    extras::set_veh_flight(g, &self.extras, on);
+                    say(g, &alloc::format!("Vehicle flight: {}", on_off(on)));
+                }
+                VEHICLE_RAM => {
+                    extras::set_traffic_ram(g, &self.extras, on);
+                    say(g, &alloc::format!("Traffic ram: {}", on_off(on)));
+                }
+                _ => {}
+            },
             Event::Selected { page: VEH_CUSTOM, row } => {
                 if self.custom.is_none() {
                     self.open_custom(g);
@@ -1409,6 +1630,27 @@ impl MenuHandler for TrainerMenu {
             Event::Selected { page: PLAYER, row: PLAYER_HEAL } => {
                 g.player()?.heal()?;
                 say(g, "Healed");
+            }
+            Event::Selected { page: PLAYER, row: PLAYER_ARMOR } => {
+                match g.player().and_then(|me| me.give_armour(1)) {
+                    Ok(()) => say(g, "Added body armor to inventory"),
+                    Err(e) => say(g, &alloc::format!("Body armor: {e}")),
+                }
+            }
+            Event::Selected { page: PLAYER, row: PLAYER_RESTORE_ALL } => {
+                if clothing::is_stripped(g, &self.clothing) {
+                    if !character::restore_standin(g, &self.character) {
+                        let respawnable = g
+                            .player()
+                            .and_then(|p| p.model())
+                            .is_ok_and(|m| character::cast_index_of(g, &self.character, m).is_some());
+                        let _ = clothing::restore(g, &self.clothing, respawnable);
+                    }
+                }
+                let _ = scale::set(g, &self.scale, 1.0);
+                character::restore(g, &self.character);
+                self.player_sig = player_sig(g, &self.clothing);
+                say(g, "Restored default body, scale & outfit");
             }
             Event::Selected { page: PLAYER, row: PLAYER_MODEL } => {
                 let rows = self.model_rows(g);
@@ -1556,12 +1798,18 @@ impl MenuHandler for TrainerMenu {
                     self.player_sig = player_sig(g, &self.clothing);
                     return Ok(());
                 }
+                if row == PLAYER_SUPER_JUMP {
+                    extras::set_super_jump(g, &self.extras, on);
+                    say(g, &alloc::format!("Super jump: {}", on_off(on)));
+                    return Ok(());
+                }
                 let me = g.player()?;
                 let what = match row {
                     PLAYER_INVINCIBLE => me.set_invincible(on).map(|_| "Invincible"),
                     PLAYER_STAMINA => me.set_infinite_stamina(on).map(|_| "Infinite stamina"),
                     PLAYER_RUN => me.set_run_speed(if on { FAST_RUN } else { 1.0 }).map(|_| "Fast run"),
                     PLAYER_NEVER_WANTED => me.never_wanted(on).map(|_| "Never wanted"),
+                    PLAYER_POLICE_IGNORE => me.set_ignored_by_police(on).map(|_| "Police ignore player"),
                     _ => return Ok(()),
                 }?;
                 say(g, &alloc::format!("{what}: {}", on_off(on)));
