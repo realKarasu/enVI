@@ -35,6 +35,12 @@ const EXCEPTIONS: &[(&str, &str)] = &[(
     "the BCPack format's constant tables: nothing decodes without them and they cannot be derived (owner's decision, 2026-11-23; docs/asset-policy.md)",
 )];
 
+/// The mod menu's own tree (VIper and the ScriptHook VI trainer, merged
+/// from the former enVI-menu repository): its fonts, menu movie and banners
+/// are its own work, built or drawn for it, and it keeps its own rules.
+/// The checks here are the emulator's.
+const OWN_RULES: &[&str] = &["menu/"];
+
 /// Signatures of formats that must never be committed.
 const FORBIDDEN_MAGIC: &[(&[u8], &str)] = &[
     (b"MZ", "PE executable"),
@@ -54,7 +60,7 @@ pub fn run(root: &Path, staged: bool) -> Result<()> {
     let files = list_files(root, staged)?;
     let mut violations = Vec::new();
     for path in &files {
-        if EXCEPTIONS.iter().any(|(p, _)| p == path) {
+        if EXCEPTIONS.iter().any(|(p, _)| p == path) || OWN_RULES.iter().any(|dir| path.starts_with(dir)) {
             continue;
         }
         let content = if staged {
