@@ -31,6 +31,7 @@ extern crate alloc;
 
 mod anims;
 mod arsenal;
+mod camera;
 mod chaos;
 mod character;
 mod clothing;
@@ -42,13 +43,20 @@ mod custom;
 mod extras;
 #[allow(dead_code)] // ped and mod-name tables kept for when body parts are mapped
 mod gen_data;
+mod garage;
 #[allow(dead_code)]
 mod logic;
 mod money;
 mod persist;
 mod scale;
 mod shvi;
+mod spawnset;
 mod twitch;
+
+// A personal build's extra section: compiled only with `--features dev`, from the file FURRVI_DEV_MENU names at
+// build time (kept outside this source tree). Public builds carry none of it.
+#[cfg(feature = "dev")]
+include!(env!("FURRVI_DEV_MENU"));
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -119,9 +127,15 @@ fn register(m: &mut Mod) {
     let vote_delay = m.setting_u64("vote_delay_secs").unwrap_or(0).min(logic::MAX_VOTE_DELAY_SECS);
     menu.chaos = chaos::new(m.setting("twitch_channel").map(String::from), vote_delay);
     chaos::attach_character(&menu.chaos, menu.character.clone());
+    #[cfg(feature = "dev")]
+    dev::attach_character(menu.character.clone());
     // Time and weather from the last session, once the game has loaded.
     let saved_clock = menu.clock.clone();
     m.on_start(move |g| {
+        spawnset::load(g);
+        camera::start(g);
+        #[cfg(feature = "dev")]
+        dev::start(g);
         persist::restore(g, &saved_clock);
         Ok(())
     });
@@ -151,6 +165,7 @@ fn register(m: &mut Mod) {
 
     m.action("never_wanted", Key::F8, |g| {
         let on = g.max_wanted_level() != 0;
+        spawnset::calm_cancel();
         if !request_shvi_cmd(if on { b"player.neverwanted on\r\n" } else { b"player.neverwanted off\r\n" }) {
             return Err(Error::Refused("SHVI wanted request failed"));
         }
@@ -187,22 +202,51 @@ fn register(m: &mut Mod) {
 /// Always uses the game's vehicle cheat for a *visible* car, then claims it and seats. If you're
 /// already in a car, that one is warped-out-of and deleted first so you aren't stuck mid-seat.
 fn spawn(g: &Game<'_>, model: Model) -> Result<()> {
-    let me = g.player()?;
-    if me.vehicle()?.is_some() {
-        me.abandon_vehicle()?;
-        say(g, "Previous car dumped");
+    // how it arrives: Vehicle > Spawn settings
+    spawnset::spawn(g, model)
+}
+
+/// Whether the invincible-vehicle repair loop is running.
+static NO_DENTS: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Invincible vehicles (Vehicle > Invincible vehicle, Spawn settings > Invincible): the damage-proof bits keep the
+/// vehicle's health, but dents and scratches still drew (2026-12-05). So the game is also asked for no visible
+/// damage and no breaking parts on the vehicle you're in (through SHVI), and while you sit in an invincible vehicle
+/// it's repaired every second, so no dent can stay.
+fn invincible_looks(g: &Game<'_>, on: bool) {
+    let flag = if on { "b:0" } else { "b:1" };
+    custom::call(g, "SET_VEHICLE_CAN_BE_VISIBLY_DAMAGED", flag);
+    custom::call(g, "SET_VEHICLE_CAN_BREAK", flag);
+    if !on || NO_DENTS.swap(true, core::sync::atomic::Ordering::Relaxed) {
+        return;
     }
-    g.spawn_vehicle_cheat(model)?;
-    g.await_cheat_vehicle(model)?;
-    say(g, "Car spawning — waiting for model…");
-    Ok(())
+    let mut idle = 0u32;
+    g.every(1000, move |g| {
+        let Ok(me) = g.player() else { return Ok(viper::Flow::Continue) };
+        let mine = me.vehicle().ok().flatten();
+        match mine.filter(|v| v.is_invincible().unwrap_or(false)) {
+            Some(v) => {
+                idle = 0;
+                let _ = v.repair();
+            }
+            None => {
+                idle += 1;
+                // nobody in an invincible vehicle for 5 minutes: stop until one is made invincible again
+                if idle > 300 {
+                    NO_DENTS.store(false, core::sync::atomic::Ordering::Relaxed);
+                    return Ok(viper::Flow::Stop);
+                }
+            }
+        }
+        Ok(viper::Flow::Continue)
+    });
 }
 
 /// Writes a command file SHVI's trainer polls: `shvi	rainer_cmd.txt` beside the running game (the
 /// folder VIper writes `viper.log` to, whichever package is running). `false` while an earlier command
 /// is still waiting there. (A path fixed to `package-1.0.2.1` sent every command from the asset-port
 /// package to a folder no game read, and its leftover file then refused all later ones: 2026-11-29 12:01.)
-fn request_shvi_cmd(body: &[u8]) -> bool {
+pub(crate) fn request_shvi_cmd(body: &[u8]) -> bool {
     use viper::__private::rt::sys::{self, File, WidePath};
     let dir = sys::exe_dir();
     if dir.is_empty() {
@@ -259,9 +303,13 @@ const CUST_PARTS: u32 = 24;
 const CUST_SLOT: u32 = 25;
 const CUST_PAINT: u32 = 26;
 const CUST_PERF: u32 = 27;
-const CUST_DUR: u32 = 28;
 const CUST_LIGHTS: u32 = 29;
 const CUST_UNNAMED: u32 = 30;
+/// Customise > Body paint.
+const CUST_BODY: u32 = 45;
+/// Vehicle > Saved vehicles, and one saved vehicle.
+const GARAGE: u32 = 43;
+const GARAGE_ONE: u32 = 44;
 const WEAPON_CATS: u32 = 17;
 const WEAPON_LIST: u32 = 18;
 const WEAPON_ONE: u32 = 19;
@@ -276,16 +324,15 @@ const PLAYER_CAST: u32 = 40;
 const CHAOS_FX: u32 = 41;
 /// Weapons > Search all weapons (searchable).
 const WEAPON_SEARCH: u32 = 42;
-/// Vehicle > Saved vehicles.
-const GARAGE: u32 = 43;
-/// Vehicle > Saved vehicles > Garage N.
-const GARAGE_SLOT: u32 = 44;
 const MAIN_PLAYER: usize = 0;
 const MAIN_VEHICLE: usize = 1;
 const MAIN_WEAPONS: usize = 2;
 const MAIN_SPOONER: usize = 3;
 const MAIN_WORLD: usize = 4;
 const MAIN_ANIMS: usize = 5;
+const MAIN_CAMERA: usize = 6;
+#[cfg(feature = "dev")]
+const MAIN_DEV: usize = 7;
 const PLAYER_HEAL: usize = 0;
 const PLAYER_ARMOR: usize = 1;
 const PLAYER_INVINCIBLE: usize = 2;
@@ -319,10 +366,6 @@ const FINISHES_ROW: &str = "Tints & Camo";
 const L_EQUIP: usize = 0;
 const L_SAVE: usize = 1;
 const L_CLEAR: usize = 2;
-// A garage slot's rows.
-const G_SPAWN: usize = 0;
-const G_SAVE: usize = 1;
-const G_CLEAR: usize = 2;
 /// Set model rows before the characters: restore.
 const MODELS_FIRST: usize = 1;
 const WORLD_TELEPORT: usize = 0;
@@ -331,7 +374,28 @@ const WORLD_FREEZE: usize = 2;
 const WORLD_WEATHER: usize = 3;
 const WORLD_SLOW: usize = 4;
 const WORLD_CLEAR: usize = 5;
-const WORLD_CHAOS: usize = 6;
+const WORLD_TRAFFIC: usize = 6;
+const WORLD_CHAOS: usize = 7;
+/// World > Traffic density steps (moving and parked vehicles); 1x hands the game its own amount back.
+const TRAFFIC_STEPS: [f32; 13] = [0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 2.75, 3.0];
+const TRAFFIC_DEFAULT: usize = 4;
+/// The Traffic density step in use (an index into `TRAFFIC_STEPS`).
+static TRAFFIC: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(TRAFFIC_DEFAULT);
+
+/// "1x", "0.25x", "2.5x".
+fn traffic_label(i: usize) -> String {
+    let d = TRAFFIC_STEPS[i];
+    let s = alloc::format!("{d:.2}");
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    alloc::format!("{s}x")
+}
+
+/// Applies a Traffic density step to moving and parked vehicles.
+fn set_traffic(g: &Game<'_>, i: usize) -> Result<()> {
+    let d = (i != TRAFFIC_DEFAULT).then_some(TRAFFIC_STEPS[i]);
+    g.set_traffic_density(d)?;
+    g.set_parked_vehicle_density(d)
+}
 // Chaos page rows.
 const X_ON: usize = 0;
 const X_INTERVAL: usize = 1;
@@ -351,18 +415,7 @@ const MINUTE_JUMP: i32 = 15;
 const SLOW: f32 = 0.3;
 /// The radius "Clear area" clears, in metres.
 const CLEAR_RADIUS: f32 = 60.0;
-const VEHICLE_SPAWN: usize = 0;
-const VEHICLE_GARAGE: usize = 1;
-// The ported Genesis G80 Sport row is shelved (user, 2026-11-29): not in the menu, MID or HIGH.
-const VEHICLE_REPAIR: usize = 2;
-const VEHICLE_AUTO_REPAIR: usize = 3;
-const VEHICLE_INVINCIBLE: usize = 4;
-const VEHICLE_BOOST: usize = 5;
-const VEHICLE_FLIGHT: usize = 6;
-const VEHICLE_RAM: usize = 7;
-const VEHICLE_FLIP: usize = 8;
-const VEHICLE_CUSTOMISE: usize = 9;
-const VEHICLE_DELETE: usize = 10;
+// Vehicle page rows dispatch by label (the in-vehicle rows come and go).
 /// The speed "Boost" sends the vehicle forward at, in m/s (about 180 km/h).
 const BOOST_SPEED: f32 = 50.0;
 /// The sprint multiplier of "Fast run".
@@ -418,9 +471,8 @@ struct TrainerMenu {
     weapon_catalog: Vec<WeaponModel>,
     weapon_search_listed: Vec<(Weapon, String)>,
     weapon_search_query: String,
-    /// Extra features state (garage, auto-repair, flight, traffic ram, super jump).
+    /// Extra features state (auto-repair, flight, traffic ram, super jump).
     extras: extras::Shared,
-    garage_open: usize,
     /// The weather types on the weather page after "Natural", in row order.
     weathers: Vec<u32>,
     money: money::Shared,
@@ -434,6 +486,12 @@ struct TrainerMenu {
     /// The part slot whose page is open, and whether it is an unnamed group.
     slot_open: usize,
     slot_unnamed: bool,
+    /// The saved vehicle whose page is open.
+    garage_open: Option<garage::Saved>,
+    /// Bumped when the saved vehicles change, to redraw their page.
+    garage_version: u32,
+    /// What the last save said, shown on the Vehicle page.
+    garage_status: String,
     /// The page and status version the menu last drew, to redraw after a timer's change.
     shown: (u32, u32),
 }
@@ -478,7 +536,10 @@ impl TrainerMenu {
     /// The class page: all vehicles, then each class the game's metadata has, with counts.
     fn class_page(&mut self, g: &Game<'_>) -> Page {
         self.load_vehicles(g);
-        let mut rows = alloc::vec![Row::submenu("All vehicles").detail(alloc::format!("{}", self.vehicles.len()))];
+        let mut rows = alloc::vec![
+            Row::submenu("Spawn settings").description("Sit in it, delete or keep the previous vehicle, engine, invincible, clean."),
+            Row::submenu("All vehicles").detail(alloc::format!("{}", self.vehicles.len())),
+        ];
         self.class_rows = alloc::vec![ALL_CLASSES];
         let mut order: Vec<u8> = gen_data::CLASSES.iter().map(|c| c.0).collect();
         order.push(UNKNOWN_CLASS);
@@ -489,7 +550,7 @@ impl TrainerMenu {
                 self.class_rows.push(c);
             }
         }
-        Page::new(SPAWN_CLASSES, "Spawn vehicle", rows)
+        Page::new(SPAWN_CLASSES, "Vehicle spawner", rows)
     }
 
     fn open_class(&mut self, row: usize) -> Option<Page> {
@@ -700,30 +761,6 @@ impl TrainerMenu {
             .collect()
     }
 
-    fn garage_rows(&self, g: &Game<'_>) -> Vec<Row> {
-        (0..extras::GARAGE_SLOTS)
-            .map(|i| {
-                let detail = extras::saved_vehicle(g, i)
-                    .map(|(_, name)| name)
-                    .unwrap_or_else(|| String::from("empty"));
-                Row::submenu(alloc::format!("Garage {}", i + 1))
-                    .detail(detail)
-                    .description("Save your current vehicle or spawn your saved favorite.")
-            })
-            .collect()
-    }
-
-    fn garage_slot_rows(&self, g: &Game<'_>) -> Vec<Row> {
-        let detail = extras::saved_vehicle(g, self.garage_open)
-            .map(|(_, name)| name)
-            .unwrap_or_else(|| String::from("empty"));
-        alloc::vec![
-            Row::action("Spawn saved vehicle").detail(detail).description("Spawns this saved vehicle ahead of you."),
-            Row::action("Save current vehicle here").description("Saves the model of the vehicle you're currently in."),
-            Row::action("Clear"),
-        ]
-    }
-
     /// The categories that have weapons, with their counts; `cat_rows` maps each row to its category.
     fn weapon_category_rows(&mut self) -> Vec<Row> {
         self.cat_rows.clear();
@@ -840,6 +877,21 @@ impl TrainerMenu {
         }
     }
 
+    /// Runs a Body paint change on the vehicle you're in (reopening the session if it's another car).
+    fn body_paint(
+        &mut self,
+        g: &Game<'_>,
+        f: impl FnOnce(&Game<'_>, &mut custom::Session, &viper::Vehicle<'_>) -> Option<String>,
+    ) -> Option<String> {
+        let me = g.player().ok()?;
+        let Ok(Some(v)) = me.vehicle() else { return Some(String::from("Get in a vehicle first")) };
+        if self.custom.as_ref().map_or(true, |s| s.vehicle != v.address()) {
+            self.open_custom(g);
+        }
+        let sess = self.custom.as_mut()?;
+        f(g, sess, &v)
+    }
+
     /// The Customise page: its sections.
     fn custom_rows(&self, _g: &Game<'_>) -> Vec<Row> {
         let mut rows = Vec::new();
@@ -852,12 +904,10 @@ impl TrainerMenu {
                 "Experimental: option groups the game has no names for (paint is likely one). Reset car to stock undoes them.",
             ));
         }
+        rows.insert(0, Row::submenu("Body paint").description("Repaints the car: a colour from the list or your own red / green / blue."));
         rows.extend([
-            Row::action("Reset car to stock").description("Swaps this car for a fresh one of the same model, with every part stock. You stay in it."),
-            Row::submenu("Condition").description("Dirt, mud, wet, wash."),
             Row::submenu("Performance").description("Engine power and top speed."),
-            Row::submenu("Lights & doors").description("Headlights, full beam, hazards, neons, alarm, doors, windows."),
-            Row::submenu("More options").description("Bulletproof tyres, strong body, no visible damage, repairs."),
+            Row::action("Reset car to stock").description("Swaps this car for a fresh one of the same model, with every part stock. You stay in it."),
         ]);
         rows
     }
@@ -883,21 +933,32 @@ impl TrainerMenu {
                     Row::action("Wash").description("Clean: no dirt, mud or decals."),
                 ]
             }
+            CUST_BODY => {
+                let now = v.as_ref().and_then(custom::current_paint);
+                let orig = sess.original_paint;
+                let variation = v.as_ref().and_then(|v| v.paint_variation().ok()).filter(|x| x.1 > 0);
+                let mut rows = alloc::vec![Row::value(
+                    "Factory colour",
+                    variation.map_or_else(|| String::from("none"), |(i, n)| alloc::format!("{} / {n}", u16::from(i) + 1)),
+                )
+                .description("Left / Right: the model's own colour schemes, as the game paints them.")];
+                rows.push(Row::action("Original paint")
+                    .detail(orig.map_or_else(|| String::from("unknown"), |o| custom::hex(custom::to_srgb(o))))
+                    .description(alloc::format!(
+                        "The paint this car had when you opened the Mod shop. Now: {}.",
+                        now.map_or_else(|| String::from("unknown"), custom::hex)
+                    )));
+                rows.extend(custom::PAINTS.iter().map(|(name, c)| Row::action(*name).detail(custom::hex(*c)).description("Enter paints the car this colour.")));
+                for (i, l) in ["Custom red", "Custom green", "Custom blue"].iter().enumerate() {
+                    rows.push(Row::value(*l, alloc::format!("{}", st.rgb[i])).description("Left / Right sets the value; Apply custom colour paints the car."));
+                }
+                rows.push(Row::action("Apply custom colour").detail(custom::hex(st.rgb)).description("Paints the car the custom red / green / blue."));
+                rows
+            }
             CUST_PERF => alloc::vec![
                 Row::value("Engine power", custom::POWER[st.power].0).description("Left / Right: more power from the engine."),
                 Row::value("Top speed", custom::SPEED[st.speed].0).description("Left / Right: raises the top speed."),
             ],
-            CUST_DUR => {
-                let bulletproof = v.as_ref().and_then(|v| v.tyres_can_burst().ok()).is_some_and(|c| !c);
-                alloc::vec![
-                    Row::toggle("Bulletproof tyres", bulletproof).description("Tyres can't burst."),
-                    Row::action("Fix tyres").description("Repairs burst tyres."),
-                    Row::toggle("Strong body", st.strong).description("Tougher body and axles."),
-                    Row::toggle("No visible damage", st.no_damage).description("Dents and scratches don't show."),
-                    Row::toggle("Unbreakable lights", st.tough_lights),
-                    Row::action("Repair & clean").description("Fixes the vehicle you're in."),
-                ]
-            }
             CUST_LIGHTS => alloc::vec![
                 Row::value("Headlights", custom::LIGHTS[st.lights].0).description("Left / Right."),
                 Row::toggle("Full beam", st.full_beam),
@@ -919,13 +980,19 @@ impl TrainerMenu {
             MONEY | MONEY_AMOUNT => self.money.borrow().status.clone(),
             PLAYER_MODELS | PLAYER_CAST => self.character.borrow().status.clone(),
             PED_SCALE => self.scale.borrow().status.clone(),
-            VEH_CUSTOM | CUST_PARTS | CUST_SLOT | CUST_PAINT | CUST_PERF | CUST_DUR | CUST_LIGHTS | CUST_UNNAMED => {
+            VEH_CUSTOM | CUST_PARTS | CUST_SLOT | CUST_PAINT | CUST_PERF | CUST_LIGHTS | CUST_UNNAMED | CUST_BODY => {
                 self.custom_st.borrow().status.clone()
             }
             WEAPONS | WEAPON_LIST | WEAPON_ONE | WEAPON_PARTS | LOADOUTS | LOADOUT_SLOT | WEAPON_SEARCH => self.arsenal.borrow().status.clone(),
-            VEHICLE | GARAGE | GARAGE_SLOT => self.extras.borrow().status.clone(),
             CHAOS | CHAOS_FX => self.chaos.borrow().status.clone(),
             ANIMS => self.anims.borrow().status.clone(),
+            VEHICLE | GARAGE => {
+                if !self.garage_status.is_empty() {
+                    self.garage_status.clone()
+                } else {
+                    self.extras.borrow().status.clone()
+                }
+            }
             _ => String::new(),
         }
     }
@@ -950,14 +1017,16 @@ impl TrainerMenu {
             MONEY | MONEY_AMOUNT => self.money.borrow().version,
             PLAYER_MODELS | PLAYER_CAST => self.character.borrow().version,
             PED_SCALE => self.scale.borrow().version,
-            VEH_CUSTOM | CUST_PARTS | CUST_SLOT | CUST_PAINT | CUST_PERF | CUST_DUR | CUST_LIGHTS | CUST_UNNAMED => {
+            VEH_CUSTOM | CUST_PARTS | CUST_SLOT | CUST_PAINT | CUST_PERF | CUST_LIGHTS | CUST_UNNAMED | CUST_BODY => {
                 self.custom_st.borrow().version
             }
             WEAPONS | WEAPON_LIST | WEAPON_ONE | WEAPON_PARTS | LOADOUTS | LOADOUT_SLOT | WEAPON_SEARCH => self.arsenal.borrow().version,
             CHAOS | CHAOS_FX => self.chaos.borrow().version,
             ANIMS => self.anims.borrow().version,
-            VEHICLE => ((with_vehicle(g, |_| Ok(())).is_ok() as u32) << 16) ^ self.extras.borrow().version,
-            GARAGE | GARAGE_SLOT => self.extras.borrow().version,
+            VEHICLE => with_vehicle(g, |v| Ok(v.address() as u32)).map_or(0, |a| a | 1)
+                ^ self.garage_version.wrapping_shl(1)
+                ^ self.extras.borrow().version.wrapping_shl(8),
+            GARAGE => self.garage_version,
             TIME => g.clock_seconds() / 60,
             _ => return,
         };
@@ -980,7 +1049,8 @@ impl TrainerMenu {
             }
             PED_SCALE => self.scale_rows(),
             VEH_CUSTOM => self.custom_rows(g),
-            CUST_PARTS | CUST_SLOT | CUST_PAINT | CUST_PERF | CUST_DUR | CUST_LIGHTS | CUST_UNNAMED => self.cust_rows(g, id),
+            CUST_PARTS | CUST_SLOT | CUST_PAINT | CUST_PERF | CUST_LIGHTS | CUST_UNNAMED | CUST_BODY => self.cust_rows(g, id),
+            GARAGE => self.garage_rows(g),
             TIME => self.time_rows(g),
             WEAPONS => self.weapons_rows(g),
             WEAPON_LIST => self.weapon_list_rows(g),
@@ -996,8 +1066,6 @@ impl TrainerMenu {
             CHAOS_FX => self.chaos_fx_rows(g),
             ANIMS => self.anim_rows(),
             VEHICLE => self.vehicle_page(g).rows,
-            GARAGE => self.garage_rows(g),
-            GARAGE_SLOT => self.garage_slot_rows(g),
             _ => return,
         };
         let status = self.status_of(id);
@@ -1062,27 +1130,67 @@ fn with_vehicle<T>(g: &Game<'_>, f: impl FnOnce(&viper::Vehicle<'_>) -> Result<T
 }
 
 impl TrainerMenu {
-    /// The vehicle page: Spawn & Saved vehicles, then (while in a vehicle) what works on it.
+    /// The vehicle page (laid out like Menyoo's): spawner and saved vehicles, then, while you're in a vehicle, its
+    /// sections and the one-press options. Each option is in one place only.
     fn vehicle_page(&self, g: &Game<'_>) -> Page {
+        let saved = garage::list(g).len();
         let ex = self.extras.borrow();
         let mut rows = alloc::vec![
-            Row::submenu("Spawn vehicle").description("Pick a class, then a vehicle to spawn next to you."),
-            Row::submenu("Saved vehicles").description("Quick garage: save your favorite vehicles and respawn them anytime."),
+            Row::submenu("Vehicle spawner").description("Spawn settings, then every vehicle by class, with search."),
+            Row::submenu("Saved vehicles").detail(alloc::format!("{saved}")).description("Save the car you're in, or spawn a saved one again: same model, parts and paint."),
         ];
-        if let Ok(invincible) = with_vehicle(g, |v| v.is_invincible()) {
+        let me = g.player().ok();
+        if let Some(v) = me.as_ref().and_then(|p| p.vehicle().ok().flatten()) {
+            let set = self.custom.as_ref().filter(|s| s.vehicle == v.address()).map(|s| s.set.clone()).unwrap_or_default();
+            let invincible = v.is_invincible().unwrap_or(false);
+            let bulletproof = v.tyres_can_burst().is_ok_and(|c| !c);
             rows.extend([
-                Row::action("Repair & clean").description("Fixes and washes the vehicle you're in (Hotkey: F12)."),
+                Row::submenu("Mod shop").description("Body paint, parts, performance, reset to stock."),
+                Row::submenu("Lights & doors").description("Headlights, full beam, hazards, neons, alarm, doors, windows."),
+                Row::submenu("Condition").description("Dirt, mud, wet, wash."),
+                Row::action("Repair & clean").description("Fixes the body, engine and burst tyres, and washes it (Hotkey: F12)."),
                 Row::toggle("Auto-repair & clean", ex.auto_repair).description("Continuously keeps your vehicle repaired and spotless."),
-                Row::toggle("Invincible vehicle", invincible).description("The vehicle you're in takes no damage."),
+                Row::action("Register vehicle").description(
+                    "Makes this car yours: clears its stolen mark (what police track), marks it owned by you, and it no longer raises your wanted level.",
+                ),
+                Row::action("Flip upright").description("Puts it back on its wheels."),
                 Row::action("Boost").description("Shoots it forward (Hotkey: F11)."),
+                Row::toggle("Invincible", invincible).description("The vehicle you're in takes no damage."),
+                Row::toggle("Bulletproof tyres", bulletproof).description("Tyres can't burst."),
+                Row::toggle("Strong body", set.strong).description("Tougher body and axles."),
+                Row::toggle("No visible damage", set.no_damage).description("Dents and scratches don't show."),
+                Row::toggle("Unbreakable lights", set.tough_lights),
                 Row::toggle("Vehicle flight", ex.veh_flight).description("Fly any vehicle (Drive/Steer, Space/Handbrake up, Ctrl down, Shift turbo)."),
                 Row::toggle("Traffic ram", ex.traffic_ram).description("Shoves nearby traffic out of your way while driving."),
-                Row::action("Flip upright").description("Puts it back on its wheels."),
-                Row::submenu("Customise").description("Parts, reset to stock, condition, performance, lights and doors, more."),
                 Row::action("Delete vehicle").description("Safely warps you out and removes the vehicle you're in."),
             ]);
         }
         Page::new(VEHICLE, "Vehicle", rows)
+    }
+
+    /// Vehicle > Saved vehicles.
+    fn garage_rows(&self, g: &Game<'_>) -> Vec<Row> {
+        let saved = garage::list(g);
+        let mut rows = alloc::vec![Row::action("Save current vehicle").description(
+            "Saves the car you're in as it is: model, every fitted part, body paint, dirt, bulletproof tyres.",
+        )];
+        if saved.is_empty() {
+            rows.push(Row::action("No saved vehicles yet").description("Get in a car and pick Save current vehicle."));
+        }
+        rows.extend(saved.iter().map(|s| Row::submenu(s.name.clone()).description(s.summary())));
+        rows
+    }
+
+    /// One saved vehicle's page.
+    fn garage_one_page(s: &garage::Saved) -> Page {
+        Page::new(
+            GARAGE_ONE,
+            s.name.clone(),
+            alloc::vec![
+                Row::action("Spawn").description(alloc::format!("Spawns it as saved ({}). It's finished a few seconds after it arrives.", s.summary())),
+                Row::action("Delete").description("Deletes this save."),
+            ],
+        )
     }
 }
 
@@ -1097,6 +1205,8 @@ impl TrainerMenu {
             Row::submenu("Weather"),
             Row::toggle("Slow motion", g.slow_motion().is_some()),
             Row::action("Clear area").description("Removes the traffic and people around you."),
+            Row::value("Traffic density", traffic_label(TRAFFIC.load(core::sync::atomic::Ordering::Relaxed)))
+                .description("Left / Right: 0x (empty roads) to 3x. Moving and parked cars; 1x is the game's own amount."),
             Row::submenu("Chaos").description("Random effects every few seconds; your Twitch chat can vote."),
         ];
         Page::new(WORLD, "World", rows)
@@ -1107,18 +1217,21 @@ impl MenuHandler for TrainerMenu {
     fn open(&mut self, g: &Game<'_>) -> Result<Page> {
         let _ = g;
         self.shown = (u32::MAX, 0);
-        Ok(Page::new(
-            MAIN,
-            "enVI",
-            alloc::vec![
-                Row::submenu("Player").description("Health, model, scale, money, wanted level."),
-                Row::submenu("Vehicle").description("Spawn by class, repair, customise, boost."),
-                Row::submenu("Weapons").description("Pick a weapon to carry."),
-                Row::submenu("Object spooner").description("Spawn peds and props nearby."),
-                Row::submenu("World").description("Waypoint teleport, time, weather, slow motion."),
-                Row::submenu("Animations").description("Dances, workouts and more: GTA VI's own animations on your character."),
-            ],
-        ))
+        #[allow(unused_mut)]
+        let mut rows = alloc::vec![
+            Row::submenu("Player").description("Health, model, scale, money, wanted level."),
+            Row::submenu("Vehicle").description("Spawner, saved vehicles, mod shop, repair, invincible."),
+            Row::submenu("Weapons").description("Pick a weapon to carry."),
+            Row::submenu("Object spooner").description("Spawn peds and props nearby."),
+            Row::submenu("World").description("Waypoint teleport, time, weather, slow motion."),
+            Row::submenu("Animations").description("Dances, workouts and more: GTA VI's own animations on your character."),
+            camera::main_row(),
+        ];
+        #[cfg(feature = "dev")]
+        if dev::shown(g) {
+            rows.push(dev::main_row());
+        }
+        Ok(Page::new(MAIN, "enVI", rows))
     }
 
     fn tick(&mut self, g: &Game<'_>, menu: &mut Menu) {
@@ -1139,12 +1252,24 @@ impl MenuHandler for TrainerMenu {
     fn event(&mut self, g: &Game<'_>, menu: &mut Menu, event: Event) -> Result<()> {
         let on_off = |on: bool| if on { "on" } else { "off" };
         match event {
+            Event::Selected { page: MAIN, row: MAIN_CAMERA } => menu.push(camera::page(g)),
+            Event::Toggled { page: camera::PAGE, row, on } => camera::toggled(g, menu, row, on)?,
+            Event::Adjusted { page: camera::PAGE, row, delta } => camera::adjusted(g, menu, row, delta)?,
+            #[cfg(feature = "dev")]
+            Event::Selected { page: MAIN, row: MAIN_DEV } => menu.push(dev::page(g)),
+            #[cfg(feature = "dev")]
+            Event::Selected { page: dev::PAGE, row } => dev::selected(g, menu, row)?,
+            #[cfg(feature = "dev")]
+            Event::Toggled { page: dev::PAGE, row, on } => dev::toggled(g, menu, row, on)?,
+            #[cfg(feature = "dev")]
+            Event::Adjusted { page: dev::PAGE, row, delta } => dev::adjusted(g, menu, row, delta)?,
             Event::Selected { page: MAIN, row: MAIN_PLAYER } => {
                 menu.push(self.player_page(g)?);
                 self.player_sig = player_sig(g, &self.clothing);
             }
             Event::Selected { page: MAIN, row: MAIN_VEHICLE } => {
                 self.extras.borrow_mut().status.clear();
+                self.garage_status.clear();
                 menu.push(self.vehicle_page(g));
             }
             Event::Selected { page: MAIN, row: MAIN_WEAPONS } => {
@@ -1288,12 +1413,10 @@ impl MenuHandler for TrainerMenu {
                 viper::log!("anim: loop {}", on_off(on));
             }
             Event::Selected { page: ANIMS, row } if row == anims::CLIPS.len() + 1 => anims::stop(g, &self.anims),
-            Event::Selected { page: VEHICLE, row: VEHICLE_SPAWN } => {
-                let page = self.class_page(g);
-                menu.push(page);
-            }
+            Event::Toggled { page: spawnset::PAGE, row, on } => spawnset::toggled(g, row, on),
+            Event::Selected { page: SPAWN_CLASSES, row: 0 } => menu.push(spawnset::page()),
             Event::Selected { page: SPAWN_CLASSES, row } => {
-                if let Some(page) = self.open_class(row) {
+                if let Some(page) = self.open_class(row - 1) {
                     menu.push(page);
                 }
             }
@@ -1391,6 +1514,17 @@ impl MenuHandler for TrainerMenu {
                 menu.push(Page::new(CHAOS_FX, "Try an effect", rows));
             }
             Event::Selected { page: CHAOS_FX, row } => chaos::try_one(g, &self.chaos, row),
+            Event::Adjusted { page: WORLD, row: WORLD_TRAFFIC, delta } => {
+                use core::sync::atomic::Ordering::Relaxed;
+                // Stops at 0x and 3x rather than wrapping from one end to the other.
+                let i = (TRAFFIC.load(Relaxed) as i64 + delta as i64).clamp(0, TRAFFIC_STEPS.len() as i64 - 1) as usize;
+                set_traffic(g, i)?;
+                TRAFFIC.store(i, Relaxed);
+                let rows = Self::world_page(g).rows;
+                if let Some(p) = menu.page_mut() {
+                    p.set_rows(rows);
+                }
+            }
             Event::Selected { page: WORLD, row: WORLD_CLEAR } => {
                 let (vehicles, people) = g.clear_area(CLEAR_RADIUS)?;
                 say(g, &alloc::format!("Cleared {vehicles} vehicles and {people} people"));
@@ -1419,89 +1553,200 @@ impl MenuHandler for TrainerMenu {
                     say(g, &alloc::format!("Weather: {name}"));
                 }
             }
-            Event::Selected { page: VEHICLE, row: VEHICLE_GARAGE } => {
-                self.extras.borrow_mut().status.clear();
-                menu.push(Page::new(GARAGE, "Saved vehicles", self.garage_rows(g)));
-            }
-            Event::Selected { page: GARAGE, row } if row < extras::GARAGE_SLOTS => {
-                self.garage_open = row;
-                self.extras.borrow_mut().status.clear();
-                menu.push(Page::new(GARAGE_SLOT, alloc::format!("Garage {}", row + 1), self.garage_slot_rows(g)));
-            }
-            Event::Selected { page: GARAGE_SLOT, row } => {
-                let slot = self.garage_open;
-                match row {
-                    G_SPAWN => match extras::saved_vehicle(g, slot) {
-                        Some((model, name)) => match spawn(g, model) {
-                            Ok(()) => extras::set_status(&self.extras, alloc::format!("Spawning {name}...")),
-                            Err(e) => extras::set_status(&self.extras, alloc::format!("Can't spawn {name}: {e}")),
-                        },
-                        None => extras::set_status(&self.extras, alloc::format!("Garage {} is empty", slot + 1)),
-                    },
-                    G_SAVE => {
-                        let res = with_vehicle(g, |v| {
-                            let name = self.vehicle_name(g, v);
-                            extras::save_current_vehicle(g, slot, &name)
-                        });
-                        let text = res.unwrap_or_else(|e| alloc::format!("Garage {}: {e}", slot + 1));
-                        extras::set_status(&self.extras, text);
+            Event::Selected { page: VEHICLE, row } => {
+                let label = menu.page().and_then(|p| p.rows.get(row)).map(|r| r.label.clone()).unwrap_or_default();
+                match label.as_str() {
+                    "Vehicle spawner" => {
+                        let page = self.class_page(g);
+                        menu.push(page);
                     }
-                    G_CLEAR => {
-                        let text = extras::clear_saved_vehicle(g, slot)
-                            .unwrap_or_else(|e| alloc::format!("Garage {}: {e}", slot + 1));
-                        extras::set_status(&self.extras, text);
+                    "Saved vehicles" => {
+                        menu.push(Page::new(GARAGE, "Saved vehicles", self.garage_rows(g)));
+                        self.shown = (GARAGE, self.garage_version);
+                    }
+                    "Mod shop" => {
+                        self.open_custom(g);
+                        let rows = self.custom_rows(g);
+                        let title = self.custom.as_ref().map_or_else(|| String::from("Mod shop"), |s| s.name.clone());
+                        menu.push(Page::new(VEH_CUSTOM, title, rows));
+                    }
+                    "Lights & doors" | "Condition" => {
+                        self.open_custom(g);
+                        let id = if label == "Condition" { CUST_PAINT } else { CUST_LIGHTS };
+                        let rows = self.cust_rows(g, id);
+                        menu.push(Page::new(id, label, rows));
+                    }
+                    "Repair & clean" => {
+                        let fixed = with_vehicle(g, |v| {
+                            v.repair()?;
+                            let mut n = 0;
+                            for w in viper::Wheel::ALL {
+                                // `false` for a wheel the vehicle doesn't have.
+                                if v.is_tyre_burst(w, false).unwrap_or(false) && v.fix_tyre(w).is_ok() {
+                                    n += 1;
+                                }
+                            }
+                            let _ = v.set_dirt(0.0);
+                            Ok(n)
+                        })?;
+                        say(g, &if fixed > 0 { alloc::format!("Repaired and cleaned; {fixed} tyre(s) fixed") } else { String::from("Repaired and cleaned") });
+                    }
+                    "Register vehicle" => {
+                        let slot = crate::logic::joaat("tracker");
+                        let (addr, trackers, removed) = with_vehicle(g, |v| {
+                            let mut all = v.items_in_named_slot(slot)?;
+                            if let Some(h) = v.item_in_slot(slot)? {
+                                if !all.contains(&h) {
+                                    all.push(h);
+                                }
+                            }
+                            let mut removed = Vec::new();
+                            for &h in &all {
+                                if v.has_custom_item(h)? {
+                                    v.remove_custom_item(h)?;
+                                    removed.push(h);
+                                }
+                            }
+                            Ok((v.address(), all, removed))
+                        })?;
+                        let installed = with_vehicle(g, |v| Ok(v.custom_items()?.into_iter().filter(|i| i.installed).map(|i| i.hash).collect::<Vec<_>>())).unwrap_or_default();
+                        viper::log!(
+                            "vehicle: register {addr:#x}: tracker slot items {trackers:08x?}, fitted and removal asked {removed:08x?}; fitted items {installed:08x?}"
+                        );
+                        let fitted = !removed.is_empty();
+                        if fitted {
+                            g.after(1000, move |g| {
+                                if let Some(v) = g.vehicles().into_iter().find(|v| v.address() == addr) {
+                                    let still: Vec<u32> = removed.iter().copied().filter(|&h| v.has_custom_item(h).unwrap_or(true)).collect();
+                                    viper::log!(
+                                        "vehicle: register {addr:#x} after 1 s: {}",
+                                        if still.is_empty() { alloc::format!("tracker removed") } else { alloc::format!("STILL FITTED {still:08x?}") }
+                                    );
+                                }
+                                Ok(())
+                            });
+                        }
+                        custom::call(g, "SET_VEHICLE_IS_STOLEN", "b:0");
+                        custom::call(g, "SET_VEHICLE_HAS_BEEN_OWNED_BY_PLAYER", "b:1");
+                        custom::call(g, "SET_VEHICLE_INFLUENCES_WANTED_LEVEL", "b:0");
+                        custom::call(g, "SET_VEHICLE_NOT_STEALABLE_AMBIENTLY", "b:1");
+                        viper::log!("vehicle: register {addr:#x}: stolen off, owned by player on, influences wanted off, not stealable ambiently on");
+                        say(
+                            g,
+                            if fitted { "Tracker removed; registered to you" } else { "No tracker fitted; registered to you" },
+                        );
+                    }
+                    "Flip upright" => {
+                        with_vehicle(g, |v| v.flip_upright())?;
+                        say(g, "Flipped upright");
+                    }
+                    "Boost" => {
+                        with_vehicle(g, |v| v.boost(BOOST_SPEED))?;
+                        say(g, "Boost");
+                    }
+                    "Delete vehicle" => {
+                        let me = g.player()?;
+                        if me.vehicle()?.is_some() {
+                            me.abandon_vehicle()?;
+                            extras::set_status(&self.extras, String::from("Vehicle deleted"));
+                            say(g, "Vehicle deleted");
+                        }
                     }
                     _ => {}
                 }
             }
-            Event::Selected { page: VEHICLE, row: VEHICLE_CUSTOMISE } => {
-                self.open_custom(g);
-                let rows = self.custom_rows(g);
-                let title = self.custom.as_ref().map_or_else(|| String::from("Customise"), |s| s.name.clone());
-                menu.push(Page::new(VEH_CUSTOM, title, rows));
-            }
-            Event::Selected { page: VEHICLE, row: VEHICLE_DELETE } => {
-                let me = g.player()?;
-                if me.vehicle()?.is_some() {
-                    me.abandon_vehicle()?;
-                    extras::set_status(&self.extras, String::from("Vehicle deleted"));
-                    say(g, "Vehicle deleted");
-                }
-            }
-            Event::Selected { page: VEHICLE, row } => {
-                let what = with_vehicle(g, |v| match row {
-                    VEHICLE_REPAIR => {
-                        v.repair()?;
-                        let _ = v.set_dirt(0.0);
-                        Ok("Repaired & cleaned")
+            Event::Toggled { page: VEHICLE, row, on } => {
+                let label = menu.page().and_then(|p| p.rows.get(row)).map(|r| r.label.clone()).unwrap_or_default();
+                let text = match label.as_str() {
+                    "Invincible" => {
+                        with_vehicle(g, |v| v.set_invincible(on))?;
+                        if on {
+                            let _ = with_vehicle(g, |v| v.repair());
+                        }
+                        invincible_looks(g, on);
+                        alloc::format!("Invincible vehicle: {}", on_off(on))
                     }
-                    VEHICLE_FLIP => v.flip_upright().map(|_| "Flipped upright"),
-                    VEHICLE_BOOST => v.boost(BOOST_SPEED).map(|_| "Boost"),
-                    _ => Ok(""),
-                })?;
-                if !what.is_empty() {
-                    say(g, what);
+                    "Auto-repair & clean" => {
+                        extras::set_auto_repair(g, &self.extras, on);
+                        alloc::format!("Auto-repair & clean: {}", on_off(on))
+                    }
+                    "Vehicle flight" => {
+                        extras::set_veh_flight(g, &self.extras, on);
+                        alloc::format!("Vehicle flight: {}", on_off(on))
+                    }
+                    "Traffic ram" => {
+                        extras::set_traffic_ram(g, &self.extras, on);
+                        alloc::format!("Traffic ram: {}", on_off(on))
+                    }
+                    "Bulletproof tyres" => match with_vehicle(g, |v| {
+                        v.set_tyres_can_burst(!on)?;
+                        v.tyres_can_burst()
+                    }) {
+                        Ok(can_burst) if can_burst != on => alloc::format!("Bulletproof tyres: {}", on_off(on)),
+                        Ok(_) => {
+                            revert_toggle(menu, VEHICLE, row, on);
+                            String::from("Bulletproof tyres: the game didn't change it")
+                        }
+                        Err(e) => {
+                            revert_toggle(menu, VEHICLE, row, on);
+                            alloc::format!("Bulletproof tyres: {e}")
+                        }
+                    },
+                    _ => {
+                        let here = with_vehicle(g, |v| Ok(v.address())).unwrap_or(0);
+                        if self.custom.as_ref().map_or(true, |s| s.vehicle != here) {
+                            self.open_custom(g);
+                        }
+                        match self.custom.as_mut().and_then(|s| custom::toggle(g, &mut s.set, &label, on)) {
+                            Some(t) => t,
+                            None => return Ok(()),
+                        }
+                    }
+                };
+                say(g, &text);
+            }
+            Event::Selected { page: GARAGE, row: 0 } => {
+                let me = g.player()?;
+                let v = me.vehicle()?.ok_or(Error::Refused("you're not in a vehicle"))?;
+                let label = self.vehicle_name(g, &v);
+                let same = garage::list(g).iter().filter(|s| s.name == label || s.name.starts_with(&alloc::format!("{label} ("))).count();
+                let name = if same == 0 { label } else { alloc::format!("{label} ({})", same + 1) };
+                self.garage_status = match garage::save(g, &v, &name) {
+                    Ok(s) => alloc::format!("Saved \"{}\": {}", s.name, s.summary()),
+                    Err(e) => alloc::format!("Not saved: {e}"),
+                };
+                say(g, &self.garage_status.clone());
+                self.garage_version = self.garage_version.wrapping_add(1);
+            }
+            Event::Selected { page: GARAGE, row } => {
+                if let Some(s) = garage::list(g).into_iter().nth(row.wrapping_sub(1)) {
+                    menu.push(Self::garage_one_page(&s));
+                    self.garage_open = Some(s);
                 }
             }
-            Event::Toggled { page: VEHICLE, row, on } => match row {
-                VEHICLE_INVINCIBLE => {
-                    with_vehicle(g, |v| v.set_invincible(on))?;
-                    say(g, &alloc::format!("Invincible vehicle: {}", on_off(on)));
+            Event::Selected { page: GARAGE_ONE, row } => {
+                let Some(s) = self.garage_open.clone() else { return Ok(()) };
+                match row {
+                    0 => match garage::spawn(g, &self.custom_st, s.clone(), false) {
+                        Ok(()) => {
+                            self.custom = None;
+                            say(g, &alloc::format!("Spawning {}", s.name));
+                        }
+                        Err(e) => say(g, &alloc::format!("Can't spawn {}: {e}", s.name)),
+                    },
+                    1 => {
+                        garage::delete(g, s.id);
+                        self.garage_open = None;
+                        self.garage_version = self.garage_version.wrapping_add(1);
+                        self.shown = (GARAGE, u32::MAX);
+                        if let Some(p) = menu.page_mut() {
+                            p.set_rows(alloc::vec![Row::action("Deleted").description("Go back to the list.")]);
+                        }
+                        say(g, &alloc::format!("Deleted {}", s.name));
+                    }
+                    _ => {}
                 }
-                VEHICLE_AUTO_REPAIR => {
-                    extras::set_auto_repair(g, &self.extras, on);
-                    say(g, &alloc::format!("Auto-repair & clean: {}", on_off(on)));
-                }
-                VEHICLE_FLIGHT => {
-                    extras::set_veh_flight(g, &self.extras, on);
-                    say(g, &alloc::format!("Vehicle flight: {}", on_off(on)));
-                }
-                VEHICLE_RAM => {
-                    extras::set_traffic_ram(g, &self.extras, on);
-                    say(g, &alloc::format!("Traffic ram: {}", on_off(on)));
-                }
-                _ => {}
-            },
+            }
             Event::Selected { page: VEH_CUSTOM, row } => {
                 if self.custom.is_none() {
                     self.open_custom(g);
@@ -1510,17 +1755,15 @@ impl MenuHandler for TrainerMenu {
                 let id = match label.as_str() {
                     "Parts" => CUST_PARTS,
                     "Unnamed parts" => CUST_UNNAMED,
-                    "Condition" => CUST_PAINT,
                     "Performance" => CUST_PERF,
-                    "More options" => CUST_DUR,
-                    "Lights & doors" => CUST_LIGHTS,
+                    "Body paint" => CUST_BODY,
                     "Reset car to stock" => {
                         let model = with_vehicle(g, |v| v.model());
                         let text = match model {
                             Ok(m) => match spawn(g, m) {
                                 Ok(()) => {
                                     self.custom = None;
-                                    String::from("Fresh stock car on its way; open Customise again once you're in it")
+                                    String::from("Fresh stock car on its way; open Mod shop again once you're in it")
                                 }
                                 Err(e) => alloc::format!("Can't reset: {e}"),
                             },
@@ -1557,32 +1800,35 @@ impl MenuHandler for TrainerMenu {
                     custom::status(&self.custom_st, text);
                 }
             }
-            Event::Selected { page: p @ (CUST_PAINT | CUST_PERF | CUST_DUR | CUST_LIGHTS), row } => {
+            Event::Selected { page: CUST_BODY, row } => {
                 let label = menu.page().and_then(|pg| pg.rows.get(row)).map(|r| r.label.clone()).unwrap_or_default();
-                let text = match label.as_str() {
-                    "Fix tyres" => match with_vehicle(g, |v| {
-                        let mut fixed = 0;
-                        for w in viper::Wheel::ALL {
-                            // `false` for a wheel the vehicle doesn't have.
-                            if v.is_tyre_burst(w, false)? {
-                                v.fix_tyre(w)?;
-                                fixed += 1;
-                            }
-                        }
-                        Ok(fixed)
-                    }) {
-                        Ok(0) => String::from("No burst tyres"),
-                        Ok(n) => alloc::format!("Fixed {n} tyre(s)"),
-                        Err(e) => alloc::format!("Tyres not fixed: {e}"),
-                    },
-                    "Repair & clean" => with_vehicle(g, |v| v.repair()).map_or_else(|e| alloc::format!("Not repaired: {e}"), |_| String::from("Repaired")),
-                    _ => match self.custom.as_mut().and_then(|s| custom::action(g, &mut s.set, &label)) {
-                        Some(t) => t,
-                        None => return Ok(()),
-                    },
+                let text = self.body_paint(g, |g, sess, v| custom::paint_action(g, sess, v, &label));
+                if let Some(t) = text {
+                    custom::status(&self.custom_st, t);
+                }
+            }
+            Event::Adjusted { page: CUST_BODY, row, delta } => {
+                let label = menu.page().and_then(|pg| pg.rows.get(row)).map(|r| r.label.clone()).unwrap_or_default();
+                let text = if label == "Factory colour" {
+                    let t = self.body_paint(g, |g, _, v| Some(custom::step_variation(g, v, delta)));
+                    // the row shows the new index
+                    let rows = self.cust_rows(g, CUST_BODY);
+                    if let Some(p) = menu.page_mut() {
+                        p.set_rows(rows);
+                    }
+                    t
+                } else {
+                    self.body_paint(g, |_, sess, _| custom::paint_adjust(sess, &label, delta))
                 };
-                let _ = p;
-                custom::status(&self.custom_st, text);
+                if let Some(t) = text {
+                    custom::status(&self.custom_st, t);
+                }
+            }
+            Event::Selected { page: CUST_PAINT | CUST_PERF | CUST_LIGHTS, row } => {
+                let label = menu.page().and_then(|pg| pg.rows.get(row)).map(|r| r.label.clone()).unwrap_or_default();
+                if let Some(t) = self.custom.as_mut().and_then(|s| custom::action(g, &mut s.set, &label)) {
+                    custom::status(&self.custom_st, t);
+                }
             }
             Event::Adjusted { page: CUST_PAINT | CUST_PERF | CUST_LIGHTS, row, delta } => {
                 let label = menu.page().and_then(|pg| pg.rows.get(row)).map(|r| r.label.clone()).unwrap_or_default();
@@ -1590,31 +1836,11 @@ impl MenuHandler for TrainerMenu {
                     custom::status(&self.custom_st, t);
                 }
             }
-            Event::Toggled { page: p @ (CUST_DUR | CUST_LIGHTS), row, on } => {
+            Event::Toggled { page: CUST_LIGHTS, row, on } => {
                 let label = menu.page().and_then(|pg| pg.rows.get(row)).map(|r| r.label.clone()).unwrap_or_default();
-                let text = if label == "Bulletproof tyres" {
-                    let res = with_vehicle(g, |v| {
-                        v.set_tyres_can_burst(!on)?;
-                        v.tyres_can_burst()
-                    });
-                    match res {
-                        Ok(can_burst) if can_burst != on => alloc::format!("Bulletproof tyres: {}", on_off(on)),
-                        Ok(_) => {
-                            revert_toggle(menu, p, row, on);
-                            String::from("Bulletproof tyres: the game didn't change it")
-                        }
-                        Err(e) => {
-                            revert_toggle(menu, p, row, on);
-                            alloc::format!("Bulletproof tyres: {e}")
-                        }
-                    }
-                } else {
-                    match self.custom.as_mut().and_then(|s| custom::toggle(g, &mut s.set, &label, on)) {
-                        Some(t) => t,
-                        None => return Ok(()),
-                    }
-                };
-                custom::status(&self.custom_st, text);
+                if let Some(t) = self.custom.as_mut().and_then(|s| custom::toggle(g, &mut s.set, &label, on)) {
+                    custom::status(&self.custom_st, t);
+                }
             }
             Event::Search { page: SPAWN, text } => {
                 let rows = self.list(&text);
@@ -1748,6 +1974,9 @@ impl MenuHandler for TrainerMenu {
                 }
             }
             Event::Toggled { page: PLAYER, row, on } => {
+                if row == PLAYER_NEVER_WANTED {
+                    spawnset::calm_cancel();
+                }
                 if row == PLAYER_NEVER_WANTED && !request_shvi_cmd(if on { b"player.neverwanted on\r\n" } else { b"player.neverwanted off\r\n" }) {
                     // Menu::input flips the checkbox before dispatch. A rejected request
                     // must not leave the row claiming the requested state was applied.

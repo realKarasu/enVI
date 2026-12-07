@@ -157,8 +157,8 @@ fn task_status(ped: Handle, kind: TaskKind) -> TaskStatus {
     TaskStatus::from_raw(unsafe { raw::call(&g::GET_SCRIPT_TASK_STATUS, &a, 1) }.i32())
 }
 
-/// Exit flag: out at once, without the exit animation.
-const LEAVE_WARP: u32 = 0x8;
+/// Exit flag for `TASK_LEAVE_ANY_VEHICLE` / `leave_vehicle_warp`.
+const LEAVE_WARP_ANY: u32 = 0x8;
 
 /// The longest a follow task is given for.
 const FOLLOW_MAX_MS: i32 = 60_000;
@@ -188,6 +188,9 @@ impl DrivingStyle {
     /// The game's default for scripted drivers (stops for traffic and lights, keeps to the road).
     pub const NORMAL: Self = Self(0x0010_4083);
 }
+
+/// [`Ped::leave_vehicle_flags`]: out of the vehicle at once, the game's own warp exit (GTA's flag 16).
+pub const LEAVE_WARP: u32 = 16;
 
 impl Ped<'_> {
     fn task(&self, kind: TaskKind) -> Result<Task> {
@@ -337,20 +340,20 @@ impl Ped<'_> {
     /// Gets out of `vehicle`: opens the door and climbs out, as a person would (the game's exit
     /// task; the player's own exit button runs the same task).
     pub fn leave_vehicle(&self, vehicle: &Vehicle<'_>) -> Result<Task> {
-        self.leave_vehicle_with(vehicle, 0)
+        self.leave_vehicle_flags(vehicle, 0)
     }
 
     /// Out of `vehicle` at once, without the exit animation (exit flag `0x8`): the ped is put
     /// on foot next to its seat's door.
     pub fn leave_vehicle_warp(&self, vehicle: &Vehicle<'_>) -> Result<Task> {
-        self.leave_vehicle_with(vehicle, LEAVE_WARP)
+        self.leave_vehicle_with(vehicle, LEAVE_WARP_ANY)
     }
 
     /// Gets out of whatever vehicle the ped is in, after `delay` ms; `warp`: at once, without the
     /// exit animation.
     pub fn leave_any_vehicle(&self, delay: u32, warp: bool) -> Result<Task> {
         let mut a = Args::new();
-        a.handle(self.handle()?).i32(delay.min(i32::MAX as u32) as i32).u32(if warp { LEAVE_WARP } else { 0 });
+        a.handle(self.handle()?).i32(delay.min(i32::MAX as u32) as i32).u32(if warp { LEAVE_WARP_ANY } else { 0 });
         call(&g::TASK_LEAVE_ANY_VEHICLE, &a);
         self.task(TaskKind::LEAVE_VEHICLE)
     }
@@ -360,6 +363,15 @@ impl Ped<'_> {
         let mut a = Args::new();
         // ped, vehicle, flags, entity (none), f32 (0), delay ms (0).
         a.handle(self.handle()?).handle(vehicle.handle()?).u32(flags).handle(Handle::NONE).f32(0.0).i32(0);
+        call(&g::TASK_LEAVE_VEHICLE, &a);
+        self.task(TaskKind::LEAVE_VEHICLE)
+    }
+
+    /// Gets out of `vehicle` with the game's exit flags (as GTA's `TASK_LEAVE_VEHICLE`: 0 a normal exit,
+    /// [`LEAVE_WARP`] straight out at once).
+    pub fn leave_vehicle_flags(&self, vehicle: &Vehicle<'_>, flags: u32) -> Result<Task> {
+        let mut a = Args::new();
+        a.handle(self.handle()?).handle(vehicle.handle()?).u32(flags).i32(-1);
         call(&g::TASK_LEAVE_VEHICLE, &a);
         self.task(TaskKind::LEAVE_VEHICLE)
     }
