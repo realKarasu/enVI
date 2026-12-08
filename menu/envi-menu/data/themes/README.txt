@@ -19,23 +19,23 @@ GENERAL
 COLOURS  (#RRGGBB, #RRGGBBAA, or r,g,b / r,g,b,a with 0-255)
   banner_top, banner_bottom   banner gradient
   title_bar                   page title bar
-  breadcrumb                  path bar under the title
+  breadcrumb                  path bar under the title (off by default: set breadcrumb_height, e.g. 0.024)
   panel                       behind the rows
-  row_stripe                  every other row
+  row_stripe                  thin line between rows
   description                 description box
   footer                      key-hints footer
   scrollbar                   scrollbar track
   text, text_selected, text_dim, text_muted, text_shadow
   toggle_on, toggle_off, toggle_track
   badge_exp, badge_na         EXP and N/A badges
-  selection_color             selected row highlight (default: accent)
+  selection_color             selected row bar, solid (default: white; text_selected is the text on it)
   border_color                frame around the whole menu (needs border_width)
   glow_color                  glow around the whole menu (needs glow_size; its alpha sets the strength)
 
 SIZES  (fractions of the screen, like the defaults below)
-  banner_height = 0.088       title_height = 0.036        breadcrumb_height = 0.024
-  row_height = 0.0335         footer_row_height = 0.021   padding = 0.012
-  text_title = 0.022          text_row = 0.018            text_description = 0.015
+  banner_height = 0.088       title_height = 0.036        breadcrumb_height = 0    
+  row_height = 0.040          footer_row_height = 0.021   padding = 0.012
+  text_title = 0.020          text_row = 0.0195           text_description = 0.015
   text_small = 0.0135         text_footer = 0.0125
   text_scale = 1.0            multiplies every text size (0.5 - 2)
   size_scale = 1.0            multiplies the banner, bars and rows (0.5 - 2)
@@ -44,7 +44,7 @@ SIZES  (fractions of the screen, like the defaults below)
   glow_size = 0               glow size in pixels
 
 IMAGES  (PNG)
-  logo_image                  replaces the Kerosene logo in the banner (logo_scale = 1.0 sizes it)
+  logo_image                  a centred logo in place of the full-width banner.png (logo_scale = 1.0 sizes it)
   banner_image                stretched over the banner      (banner_image_opacity = 0-1)
   background_image            stretched behind the rows      (background_image_opacity = 0-1)
   selection_image             replaces the selected-row highlight (selection_image_opacity = 0-1)
@@ -53,11 +53,11 @@ IMAGES  (PNG)
 
 ON / OFF  (1 or 0)
   snow, candy_cane            the Christmas effects (Menu Settings > Snow turns snow off everywhere)
-  row_stripes = 1             every-other-row shading
+  row_stripes = 1             the thin lines between rows
   banner_lines = 1            the accent lines across the bottom of the banner
   show_site = 1               "kerosene.gg" in the banner
   show_version = 1            version in the banner
   page_title_images = 1       the stylised page-title images (0: plain text titles)
-  selection_bar = 1           the accent bar on the left of the selected row
+  selection_bar = 0           an accent bar on the left of the selected row
 
 Lines starting with # or ; are comments. Unknown keys are ignored.

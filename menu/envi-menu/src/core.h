@@ -217,7 +217,7 @@ struct Settings {
     bool experimental = true;   // allow features built on unverified natives
     bool cleanMode = false;     // clean recording: hide all enVI drawing and notifications
     bool showHints = true;      // footer key hints
-    bool pricedown = true;      // page titles in Pricedown (enVI\pricedown letter images)
+    bool pricedown = false;     // page titles in Pricedown (enVI\pricedown letter images); off: bold accent text
     int keys[5] = {0, 0, 0, 0, 0}; // hotkeys by ui::Hotkey; 0: automatic (see hotkey())
     int padOpenMode = 0;        // 0: Touchpad + R1/RB+Left, 1: R1/RB+Left, 2: Touchpad only, 3: Off
 };

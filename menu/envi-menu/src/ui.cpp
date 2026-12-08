@@ -45,17 +45,18 @@ const Accent kAccents[] = {
 // The built-in themes use these defaults; a custom theme starts from them and overrides what it lists.
 #define KEROSENE_THEME_COLORS(X) \
     X(BannerTop, 0x101E3AFF, "banner_top") X(BannerBottom, 0x070D1AFF, "banner_bottom") \
-    X(TitleBar, 0x080E1CF5, "title_bar") X(CrumbBar, 0x0E1629F0, "breadcrumb") X(Panel, 0x0A101EE0, "panel") \
-    X(RowStripe, 0xFFFFFF07, "row_stripe") X(DescBg, 0x070C17F0, "description") X(FooterBg, 0x050912F5, "footer") \
-    X(Track, 0xFFFFFF16, "scrollbar") X(Text, 0xE8F0FAFF, "text") X(TextSel, 0xFFFFFFFF, "text_selected") \
-    X(TextDim, 0x9BB0C9FF, "text_dim") X(TextMuted, 0x647892FF, "text_muted") X(Shadow, 0x000000B0, "text_shadow") \
-    X(On, 0x3CF5BEFF, "toggle_on") X(Off, 0x857C99FF, "toggle_off") X(TrackOff, 0x1F2A3DFF, "toggle_track") \
+    X(TitleBar, 0x04070FFF, "title_bar") X(CrumbBar, 0x0E1629F0, "breadcrumb") X(Panel, 0x060A12E8, "panel") \
+    X(RowStripe, 0xFFFFFF0B, "row_stripe") X(DescBg, 0x050911F0, "description") X(FooterBg, 0x03060DFF, "footer") \
+    X(Track, 0xFFFFFF16, "scrollbar") X(Text, 0xF1F5F9FF, "text") X(TextSel, 0x060B16FF, "text_selected") \
+    X(TextDim, 0xE2E8F0FF, "text_dim") X(TextMuted, 0x94A3B8FF, "text_muted") X(Shadow, 0x000000D9, "text_shadow") \
+    X(On, 0x10B981FF, "toggle_on") X(Off, 0xCBD5E1FF, "toggle_off") X(TrackOff, 0x94A3B838, "toggle_track") \
     X(Exp, 0xFFB547FF, "badge_exp") X(NA, 0x7A7290FF, "badge_na") X(Border, 0x00000000, "border_color") \
-    X(Sel, 0x00000000, "selection_color") X(Glow, 0x00000000, "glow_color")
+    X(Sel, 0xFFFFFFFF, "selection_color") X(Glow, 0x00000000, "glow_color")
+// breadcrumb_height defaults to 0: the path bar is off, the title bar alone names the page.
 #define KEROSENE_THEME_SIZES(X) \
-    X(BannerH, 0.088f, "banner_height") X(TitleH, 0.036f, "title_height") X(CrumbH, 0.024f, "breadcrumb_height") \
-    X(RowH, 0.0335f, "row_height") X(PadX, 0.012f, "padding") X(FooterRowH, 0.021f, "footer_row_height") \
-    X(TextTitle, 0.022f, "text_title") X(TextRow, 0.0180f, "text_row") X(TextDesc, 0.0150f, "text_description") \
+    X(BannerH, 0.088f, "banner_height") X(TitleH, 0.036f, "title_height") X(CrumbH, 0.f, "breadcrumb_height") \
+    X(RowH, 0.040f, "row_height") X(PadX, 0.012f, "padding") X(FooterRowH, 0.021f, "footer_row_height") \
+    X(TextTitle, 0.0200f, "text_title") X(TextRow, 0.0195f, "text_row") X(TextDesc, 0.0150f, "text_description") \
     X(TextSmall, 0.0135f, "text_small") X(TextFooter, 0.0125f, "text_footer") X(BorderPx, 0.f, "border_width") \
     X(GlowPx, 0.f, "glow_size")
 namespace th {
@@ -89,7 +90,7 @@ double g_nextWatch = 0;
 uint32_t g_acc = 0, g_acc2 = 0;
 struct ThemeLook {
     bool snow = false, candy = false, stripes = true, bannerLines = true, site = true, version = true,
-         pageTitles = true, selBar = true;
+         pageTitles = true, selBar = false;
     int logo = -1, banner = -1, background = -1, selection = -1, description = -1, footer = -1;
     float logoAspect = 1.f, logoScale = 1.f, bannerAlpha = 1.f, backgroundAlpha = 1.f, selectionAlpha = 1.f;
 };
@@ -843,6 +844,22 @@ void textShadow(const std::string& s, float x, float cy, float size, uint32_t c,
     text(s, x + PX(1), cy + PY(1), size, th::Shadow, align);
     text(s, x, cy, size, c, align);
 }
+// The overlay has one weight (Segoe UI Semibold): bold is a second pass a pixel to the right.
+void textBold(const std::string& s, float x, float cy, float size, uint32_t c, int align, bool shadow = true) {
+    const float o = PX(std::max(1.f, std::round(size * g_winH / 22.f)));
+    if (align == 2) x -= o;  // right-aligned text keeps its right edge
+    if (shadow) text(s, x + o + PX(1), cy + PY(1), size, th::Shadow, align);
+    text(s, x, cy, size, c, align);
+    text(s, x + o, cy, size, c, align);
+}
+// A rect with its corners cut (the overlay has no rounded primitive); bands don't overlap, so alpha stays even.
+void pill(float x, float y, float w, float h, uint32_t c) {
+    rect(x + PX(2), y, w - PX(4), PY(1), c);
+    rect(x + PX(1), y + PY(1), w - PX(2), PY(1), c);
+    rect(x, y + PY(2), w, h - PY(4), c);
+    rect(x + PX(1), y + h - PY(2), w - PX(2), PY(1), c);
+    rect(x + PX(2), y + h - PY(1), w - PX(4), PY(1), c);
+}
 // Bands a gradient needs: one per ~3 levels of the largest channel change (a flat colour is one rect).
 int gradSteps(uint32_t a, uint32_t b, int px, int cap) {
     int d = 0;
@@ -1119,52 +1136,50 @@ void badge(const char* txt, float right, float cy, uint32_t col) {
 
 // Draws the right side of a row; returns where the label must end.
 float drawValue(const Item& it, float right, float rowY, float cy, bool sel) {
-    const uint32_t acc = accent();
+    // The selected row is a solid light bar: everything on it takes the dark selected-text colour.
+    const uint32_t acc = accent(), ink = sel ? th::TextSel : th::Text;
+    const uint32_t chev = sel ? th::TextSel : th::TextMuted, val = sel ? LerpColor(acc, th::TextSel, 0.45f) : acc;
     float end = right;
     if (it.badge == Badge::NA) {
-        badge("N/A", right, cy, th::NA);
+        badge("N/A", right, cy, sel ? th::TextSel : th::NA);
         return right - PX(52);
     }
     switch (it.type) {
     case Type::Toggle: {
         bool on = *it.b;
-        float tw = PX(30), tht = PY(14), tx = right - tw, ty = cy - tht * 0.5f;
-        rect(tx, ty, tw, tht, on ? WithA(th::On, 0x48) : th::TrackOff);
-        rect(tx, ty, tw, PY(1), on ? WithA(th::On, 0x90) : 0xFFFFFF18);
-        float kw = PX(12), kh = PY(10);
-        rect(on ? tx + tw - kw - PX(2) : tx + PX(2), cy - kh * 0.5f, kw, kh, on ? th::On : th::Off);
-        text(on ? "ON" : "OFF", tx - PX(8), cy, th::TextSmall, on ? th::On : th::Off, 2);
-        end = tx - PX(8) - estW("OFF", th::TextSmall) - PX(8);
+        float tw = PX(44), tht = PY(20), tx = right - tw;
+        pill(tx, cy - tht * 0.5f, tw, tht, on ? th::On : sel ? WithA(th::TextSel, 0x24) : th::TrackOff);
+        textBold(on ? "ON" : "OFF", tx + tw * 0.5f, cy, th::TextSmall,
+                 on ? LerpColor(th::On, 0x000000FF, 0.80f) : sel ? WithA(th::TextSel, 0xC0) : th::Off, 1, false);
+        end = tx - PX(8);
         break;
     }
     case Type::Int:
     case Type::Float: {
         float bw = th::SliderBoxW, bx = right - bw, t = fraction(it);
-        uint32_t chev = sel ? acc : th::TextMuted;
-        text("<", bx, cy, th::TextRow, t <= 0.0001f ? WithA(chev, 0x40) : chev, 0);
-        text(">", right, cy, th::TextRow, t >= 0.9999f ? WithA(chev, 0x40) : chev, 2);
-        text(valueText(it), bx + bw * 0.5f, cy, th::TextRow, sel ? th::TextSel : th::Text, 1);
-        float barX = bx + PX(14), barW = bw - PX(28), barY = rowY + th::RowH - PY(5);
-        rect(barX, barY, barW, PY(2), th::Track);
-        rect(barX, barY, std::max(PX(2), barW * t), PY(2), sel ? acc : WithA(acc, 0x70));
+        textBold("<", bx, cy, th::TextRow, t <= 0.0001f ? WithA(chev, 0x40) : chev, 0, false);
+        textBold(">", right, cy, th::TextRow, t >= 0.9999f ? WithA(chev, 0x40) : chev, 2, false);
+        textBold(valueText(it), bx + bw * 0.5f, cy, th::TextRow, ink, 1, !sel);
+        float barX = bx + PX(14), barW = bw - PX(28), barY = rowY + th::RowH - PY(6);
+        rect(barX, barY, barW, PY(2), sel ? WithA(th::TextSel, 0x30) : th::Track);
+        rect(barX, barY, std::max(PX(2), barW * t), PY(2), val);
         end = bx - PX(8);
         break;
     }
     case Type::List: {
         float bw = th::ListBoxW, bx = right - bw;
-        uint32_t chev = sel ? acc : th::TextMuted;
-        text("<", bx, cy, th::TextRow, chev, 0);
-        text(">", right, cy, th::TextRow, chev, 2);
-        text(fit(valueText(it), bw - PX(30), th::TextRow), bx + bw * 0.5f, cy, th::TextRow, sel ? th::TextSel : th::Text, 1);
+        textBold("<", bx, cy, th::TextRow, chev, 0, false);
+        textBold(">", right, cy, th::TextRow, chev, 2, false);
+        textBold(fit(valueText(it), bw - PX(30), th::TextRow), bx + bw * 0.5f, cy, th::TextRow, ink, 1, !sel);
         end = bx - PX(8);
         break;
     }
     case Type::Link: {
-        text(">", right, cy, th::TextRow, sel ? acc : th::TextMuted, 2);
+        textBold(">", right, cy, th::TextRow, chev, 2, false);
         end = right - PX(18);
         std::string v = it.value ? it.value() : std::string();
         if (!v.empty()) {
-            text(v, end, cy, th::TextSmall, th::TextMuted, 2);
+            textBold(v, end, cy, th::TextSmall, val, 2, false);
             end -= estW(v, th::TextSmall) + PX(8);
         }
         break;
@@ -1174,14 +1189,14 @@ float drawValue(const Item& it, float right, float rowY, float cy, bool sel) {
         std::string v = it.value ? it.value() : std::string();
         if (!v.empty()) {
             v = fit(v, th::ListBoxW + PX(20), th::TextSmall);
-            text(v, right, cy, th::TextSmall, it.type == Type::Info ? th::TextDim : th::TextMuted, 2);
+            textBold(v, right, cy, th::TextSmall, val, 2, false);
             end = right - estW(v, th::TextSmall) - PX(8);
         }
         break;
     }
     }
     if (it.badge == Badge::Exp) {
-        badge("EXP", end, cy, th::Exp);
+        badge("EXP", end, cy, sel ? th::TextSel : th::Exp);
         end -= PX(44);
     }
     return end;
@@ -1201,8 +1216,20 @@ std::string breadcrumb(float maxW) {
     return fit(s, maxW, th::TextSmall);
 }
 
+// "Key: Action" centred in its cell: the key in a small badge, then the action.
 void footerCell(const char* t, float x, float w, float cy, bool active) {
-    text(t, x + w * 0.5f, cy, th::TextFooter, active ? th::TextDim : WithA(th::TextMuted, 0x70), 1);
+    const std::string s = t;
+    const size_t c = s.find(": ");
+    const std::string key = c == std::string::npos ? std::string() : s.substr(0, c), act = c == std::string::npos ? s : s.substr(c + 2);
+    const uint32_t col = active ? th::TextDim : WithA(th::TextMuted, 0x70);
+    const float sz = th::TextFooter, kw = key.empty() ? 0.f : estW(key, sz) + PX(10), gap = key.empty() ? 0.f : PX(5);
+    float px = x + (w - kw - gap - estW(act, sz)) * 0.5f;
+    if (kw > 0.f) {
+        pill(px, cy - th::FooterRowH * 0.38f, kw, th::FooterRowH * 0.76f, WithA(col, active ? 0x30 : 0x18));
+        text(key, px + kw * 0.5f, cy, sz, col, 1);
+        px += kw + gap;
+    }
+    text(act, px, cy, sz, col, 0);
 }
 
 // ---- Christmas (Limited) -------------------------------------------------------------------
@@ -1269,29 +1296,35 @@ void drawMenu() {
             rect(x - g, y - gy, w + g * 2.f, s_lastH + gy * 2.f, WithA(th::Glow, uint32_t(ga * g_alpha / 5.f)));
         }
     }
-    vgrad(x, y, w, th::BannerH, builtinXmas ? xmas::BannerTop : th::BannerTop, builtinXmas ? xmas::BannerBottom : th::BannerBottom);
-    if (g_look.banner >= 0) drawImage(g_look.banner, x, y, w, th::BannerH, g_alpha * g_look.bannerAlpha);
-    if (snowOn) xmas::snow(x, y, w, th::BannerH, 34, 0xC8);
-    if (g_look.bannerLines)
-        for (int i = 0; i < 3; ++i)
-            rect(x, y + th::BannerH - PY(7.f + i * 6.f), w, PY(1), WithA(acc2, uint32_t(0x34 - i * 0x10)));
-    hgrad(x, y, w, PY(2), acc, acc2);
     int logo = settings.showLogo ? (g_look.logo >= 0 ? g_look.logo : logoTex()) : -1;
+    // enVI\banner.png is a full banner strip: it fills the header at its own shape, and sets the header's height.
+    // A theme's logo_image stays a centred logo, and a theme's banner_image keeps the header for itself.
+    const bool fullBanner = logo >= 0 && g_look.logo < 0 && g_look.banner < 0;
+    const float bannerH = fullBanner ? w * winAspect() / g_logoAspect : th::BannerH;
+    vgrad(x, y, w, bannerH, builtinXmas ? xmas::BannerTop : th::BannerTop, builtinXmas ? xmas::BannerBottom : th::BannerBottom);
+    if (g_look.banner >= 0) drawImage(g_look.banner, x, y, w, bannerH, g_alpha * g_look.bannerAlpha);
+    if (g_look.bannerLines && !fullBanner)
+        for (int i = 0; i < 3; ++i)
+            rect(x, y + bannerH - PY(7.f + i * 6.f), w, PY(1), WithA(acc2, uint32_t(0x34 - i * 0x10)));
+    if (!fullBanner) hgrad(x, y, w, PY(2), acc, acc2);
     const float logoAspect = g_look.logo >= 0 && g_look.logoAspect > 0.f ? g_look.logoAspect : g_logoAspect;
-    if (logo >= 0) {
-        float lh = th::BannerH * 0.70f * g_look.logoScale, lw = lh * logoAspect * (g_winH / g_winW);
+    if (fullBanner) {
+        drawImage(logo, x, y, w, bannerH, g_alpha);
+    } else if (logo >= 0) {
+        float lh = bannerH * 0.70f * g_look.logoScale, lw = lh * logoAspect * (g_winH / g_winW);
         if (lw > w * 0.80f) { lw = w * 0.80f; lh = lw / (logoAspect * (g_winH / g_winW)); }
-        drawImage(logo, SnapX(x + (w - lw) * 0.5f), SnapY(y + (th::BannerH - lh) * 0.45f), lw, lh, g_alpha);
+        drawImage(logo, SnapX(x + (w - lw) * 0.5f), SnapY(y + (bannerH - lh) * 0.45f), lw, lh, g_alpha);
     } else {
-        float cx = x + w * 0.5f, cy = y + th::BannerH * 0.46f;
+        float cx = x + w * 0.5f, cy = y + bannerH * 0.46f;
         text("enVI", cx + PX(3), cy + PY(3), 0.044f, WithA(acc2, 0xB0), 1);
         text("enVI", cx, cy, 0.044f, acc, 1);
     }
+    if (snowOn) xmas::snow(x, y, w, bannerH, 34, 0xC8);
     if (g_look.version)
-        text("v" KEROSENE_VERSION_STRING, x + w - PX(8), y + th::BannerH - PY(12), th::TextFooter - 0.001f, WithA(th::TextDim, 0xC0), 2);
-    if (g_look.site) {
+        textShadow("v" KEROSENE_VERSION_STRING, x + w - PX(8), y + bannerH - PY(12), th::TextFooter - 0.001f, WithA(th::TextDim, 0xE0), 2);
+    if (g_look.site && !fullBanner) {
         const char* site = "enVI";
-        const float sx = SnapX(x + PX(9)), sy = SnapY(y + th::BannerH - PY(12)), sz = th::TextFooter - 0.001f;
+        const float sx = SnapX(x + PX(9)), sy = SnapY(y + bannerH - PY(12)), sz = th::TextFooter - 0.001f;
         const uint32_t glow = WithA(acc, 0x3A);
         static const int kOff[4][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
         for (const auto& o : kOff) text(site, sx + PX(float(o[0])), sy + PY(float(o[1])), sz, glow, 0);
@@ -1299,17 +1332,16 @@ void drawMenu() {
         text("en", sx, sy, sz, 0xF4F8FFFF, 0);
     }
     if (snowOn) xmas::snowCap(x, y, w);
-    hgrad(x, y + th::BannerH - PY(2), w, PY(2), acc, acc2);
-    y += th::BannerH;
+    rect(x, y + bannerH - PY(2), w, PY(2), acc);
+    y += bannerH;
 
     // 2. Title bar
     rect(x, y, w, th::TitleH, th::TitleBar);
+    rect(x, y + th::TitleH - PY(1), w, PY(1), WithA(acc, 0x59));
     if (builtinXmas || g_look.candy) {  // candy cane
         const float bh = th::TitleH - PY(16), seg = PY(4);
         for (int k = 0; float(k) * seg < bh; ++k)
             rect(x, y + PY(8) + float(k) * seg, PX(3), std::min(seg, bh - float(k) * seg), (k & 1) ? 0xFFFFFFFF : acc);
-    } else {
-        rect(x, y + PY(8), PX(3), th::TitleH - PY(16), acc2);
     }
     float tcy = y + th::TitleH * 0.5f;
     int tt = g_look.pageTitles ? titleTex(m) : -1;
@@ -1324,19 +1356,25 @@ void drawMenu() {
             if (tw > room) cap *= room / tw;
             pd::draw(title, x + th::PadX, tcy, cap, pd::White, 1.f, 0);
         } else {
-            textShadow(fit(title, w * 0.68f, th::TextTitle), x + th::PadX, tcy, th::TextTitle, th::TextSel, 0);
+            textBold(fit(title, w * 0.60f, th::TextTitle), x + th::PadX, tcy, th::TextTitle, acc, 0);
         }
     }
-    text(util::fmt("%d / %d", n > 0 ? f.sel + 1 : 0, n), x + w - th::PadX, tcy, th::TextSmall, th::TextDim, 2);
+    const std::string count = util::fmt("%d / %d", n > 0 ? f.sel + 1 : 0, n);
+    textBold(count, x + w - th::PadX, tcy, th::TextSmall, th::TextDim, 2, false);
+    // The search filter sits beside the counter when the path bar is off, in the path bar otherwise.
+    const bool crumbs = th::CrumbH > 0.f;
+    const float filterX = crumbs ? x + w - th::PadX : x + w - th::PadX - estW(count, th::TextSmall) - PX(12);
+    if (!m.filter.empty())
+        text("\"" + fit(m.filter, 0.07f, th::TextSmall) + "\"", filterX, crumbs ? y + th::TitleH + th::CrumbH * 0.5f : tcy, th::TextSmall, acc2, 2);
     y += th::TitleH;
 
-    // 3. Breadcrumb (+ search filter)
-    rect(x, y, w, th::CrumbH, th::CrumbBar);
-    std::string crumb = breadcrumb(w - th::PadX * 2.f - (m.filter.empty() ? 0.f : 0.08f));
-    text(crumb, x + th::PadX, y + th::CrumbH * 0.5f, th::TextSmall, th::TextDim, 0);
-    if (!m.filter.empty())
-        text("\"" + fit(m.filter, 0.07f, th::TextSmall) + "\"", x + w - th::PadX, y + th::CrumbH * 0.5f, th::TextSmall, acc2, 2);
-    y += th::CrumbH;
+    // 3. Breadcrumb (themes with breadcrumb_height)
+    if (crumbs) {
+        rect(x, y, w, th::CrumbH, th::CrumbBar);
+        std::string crumb = breadcrumb(w - th::PadX * 2.f - (m.filter.empty() ? 0.f : 0.08f));
+        text(crumb, x + th::PadX, y + th::CrumbH * 0.5f, th::TextSmall, th::TextDim, 0);
+        y += th::CrumbH;
+    }
 
     // 4. Rows
     const int vis = std::min(n, th::MaxVisible);
@@ -1349,23 +1387,21 @@ void drawMenu() {
     } else {
         float hy = y + g_hl * th::RowH;
         if (g_look.selection >= 0) drawImage(g_look.selection, x, hy, w, th::RowH, g_alpha * g_look.selectionAlpha);
-        else hgrad(x, hy, w, th::RowH, WithA(selc, 0x58), WithA(selc, 0x1C));
-        if (g_look.selBar) {
-            rect(x, hy, PX(4), th::RowH, selc);
-            rect(x + PX(4), hy, PX(2), th::RowH, WithA(acc2, 0x90));
-        }
+        else rect(x, hy, w, th::RowH, selc);
+        if (g_look.selBar) rect(x, hy, PX(4), th::RowH, acc);
         const float right = x + w - th::PadX - (scroll ? PX(8) : 0.f);
         for (int i = 0; i < vis; ++i) {
             int idx = f.top + i;
             const Item& it = m.items[size_t(idx)];
-            bool sel = idx == f.sel;
+            // The row under the sliding bar, not the selected index: dark text must never sit on the dark panel.
+            bool sel = std::fabs(g_hl - float(i)) < 0.5f;
             float rowY = y + float(i) * th::RowH, cy = rowY + th::RowH * 0.5f;
-            if (!sel && (idx & 1) && g_look.stripes) rect(x, rowY, w, th::RowH, th::RowStripe);
-            float lx = x + th::PadX + (sel ? PX(4) : 0.f);
+            if (!sel && g_look.stripes) rect(x, rowY + th::RowH - PY(1), w, PY(1), th::RowStripe);  // row separator
+            float lx = x + th::PadX + (sel && g_look.selBar ? PX(4) : 0.f);
             float end = drawValue(it, right, rowY, cy, sel);
-            uint32_t col = it.badge == Badge::NA ? th::TextMuted : sel ? th::TextSel : th::Text;
-            if (it.type == Type::Info && !sel) col = th::TextDim;
-            text(fit(it.label, end - lx, th::TextRow), lx, cy, th::TextRow, col, 0);
+            uint32_t col = sel ? th::TextSel : it.badge == Badge::NA ? th::TextMuted : th::Text;
+            if (sel && it.badge == Badge::NA) col = WithA(col, 0x90);
+            textBold(fit(it.label, end - lx, th::TextRow), lx, cy, th::TextRow, col, 0, !sel);
         }
         if (scroll) {
             float tx = x + w - PX(7), ty = y + PY(4), tH = listH - PY(8);
@@ -1400,10 +1436,9 @@ void drawMenu() {
     float descH = PY(12) + lineH * float(std::max<size_t>(lines.size(), 1));
     rect(x, y, w, descH, th::DescBg);
     if (g_look.description >= 0) drawImage(g_look.description, x, y, w, descH, g_alpha);
-    hgrad(x, y, w, PY(1), WithA(acc, 0xA0), WithA(acc2, 0x40));
-    rect(x, y + PY(6), PX(2), descH - PY(12), acc2);
+    rect(x, y, w, PY(2), acc);
     for (size_t i = 0; i < lines.size(); ++i)
-        text(lines[i], x + th::PadX + PX(4), y + PY(6) + lineH * (float(i) + 0.5f), th::TextDesc, th::TextDim, 0);
+        text(lines[i], x + th::PadX, y + PY(7) + lineH * (float(i) + 0.5f), th::TextDesc, th::TextDim, 0);
     y += descH;
 
     // 6. Footer
@@ -1449,13 +1484,13 @@ void drawMenu() {
 
     // 7. Text entry box over the list
     if (g_text.active) {
-        float bw = w - PX(24), bh = PY(84), bx = x + PX(12), by = settings.y + th::BannerH + th::TitleH + PY(40);
+        float bw = w - PX(24), bh = PY(84), bx = x + PX(12), by = settings.y + bannerH + th::TitleH + PY(40);
         rect(bx - PX(2), by - PY(2), bw + PX(4), bh + PY(4), acc);
         rect(bx, by, bw, bh, 0x0B0814FA);
         text(g_text.prompt, bx + PX(12), by + PY(18), th::TextSmall, th::TextDim, 0);
         rect(bx + PX(12), by + PY(32), bw - PX(24), PY(28), 0x1A1428FF);
         bool caret = std::fmod(util::now(), 1.0) < 0.55;
-        text(fit(g_text.value, bw - PX(48), th::TextRow) + (caret ? "|" : " "), bx + PX(20), by + PY(46), th::TextRow, th::TextSel, 0);
+        text(fit(g_text.value, bw - PX(48), th::TextRow) + (caret ? "|" : " "), bx + PX(20), by + PY(46), th::TextRow, th::Text, 0);
         text("Type, Enter to save, Esc to cancel", bx + bw - PX(12), by + PY(74), th::TextFooter, th::TextMuted, 2);
     }
     g_alpha = 1.f;
