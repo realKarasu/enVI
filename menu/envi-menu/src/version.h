@@ -1,0 +1,13 @@
+// Kerosene - version information. Bump these for every build you hand out, and add a CHANGELOG.md entry.
+#pragma once
+
+#define KEROSENE_NAME           "enVI"
+#define KEROSENE_VERSION_MAJOR  0
+#define KEROSENE_VERSION_MINOR  9
+#define KEROSENE_VERSION_PATCH  2
+#define KEROSENE_VERSION_TAG    "enVI"
+#define KEROSENE_VERSION_STRING "0.9.2-enVI"
+
+// The one game build every address-free native id in this plugin was checked against.
+#define KEROSENE_GAME_BUILD     1794606036u      // Xbox Series 1.0.2.1 (game_scarlett_master.exe PE timestamp)
+#define KEROSENE_GAME_BUILD_STR "Xbox Series 1.0.2.1"
