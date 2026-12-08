@@ -86,10 +86,15 @@ pub struct Header {
     pub next_seq: u64,
     /// Bit `i` is set while the mod in slot `i` has its menu on screen, that is while the menu
     /// takes the keyboard. Written with atomic or/and outside the lock, so the runtime
-    /// hosting the game (VIctory) can read it at any time and keep those keys away from the
+    /// hosting the game (VIctory / Larp) can read it at any time and keep those keys away from the
     /// player. Reads as 0 on a bus made by an older mod (the field was reserved).
     pub menus_open: u64,
-    pub _reserved: [u64; 2],
+    /// Host gamepad navigation bits published atomically by the host runtime while a menu is open
+    /// (works for DualSense USB/BT, DS4, SDL3, and XInput pads even while game input is muted):
+    /// bit 0 = Up, 1 = Down, 2 = Left, 3 = Right, 4 = Cross/A (Accept), 5 = Circle/B (Cancel),
+    /// 6 = L1/LB (PageUp), 7 = R1/RB (PageDown). Reads as 0 on hosts that don't write it.
+    pub host_pad_buttons: u64,
+    pub _reserved: u64,
 }
 
 #[repr(C)]
@@ -310,6 +315,13 @@ impl Bus {
         } else {
             word.fetch_and(!bit, core::sync::atomic::Ordering::Release);
         }
+    }
+
+    /// Reads the host runtime's live menu-navigation gamepad bitmask from [`Header::host_pad_buttons`].
+    pub fn host_pad_buttons(&self) -> u64 {
+        // SAFETY: an aligned u64 in the committed header, only ever accessed atomically.
+        let word = unsafe { &*(addr_of_mut!((*self.block).header.host_pad_buttons) as *const core::sync::atomic::AtomicU64) };
+        word.load(core::sync::atomic::Ordering::Acquire)
     }
 
     /// Refreshes our heartbeat (no lock: one aligned 8-byte store).

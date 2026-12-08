@@ -625,6 +625,8 @@ impl Runtime {
                 mr.menu.open(page);
                 mr.presses.sync(&keys::read_game_keyboard());
                 mr.queued.clear();
+                let host_bits = self.state.borrow().events.bus.as_ref().map_or(0, |b| b.host_pad_buttons());
+                mr.pad.sync(crate::pad::read(host_bits), now);
             }
             Err(e) => crate::log!("menu: can't open: {e}"),
         }
@@ -668,7 +670,8 @@ impl Runtime {
         // even without SHVI or between SHVI ticks.
         crate::controls::disable_with_related_raw(crate::controls::PHONE);
         crate::controls::disable_with_related_raw(crate::controls::FRONTEND_PAUSE);
-        let pad_inputs = poll_pad_nav(&game, &mut mr.pad);
+        let host_bits = self.state.borrow().events.bus.as_ref().map_or(0, |b| b.host_pad_buttons());
+        let pad_inputs = poll_pad_nav(host_bits, &mut mr.pad, now);
         {
             let MenuRuntime { handler, menu, .. } = mr;
             handler.tick(&game, menu);
@@ -936,18 +939,70 @@ struct MenuRuntime {
     menulock: bool,
 }
 
+/// Initial delay before holding a D-pad direction starts repeating in the menu.
+const PAD_REPEAT_DELAY_MS: u64 = 380;
+/// Interval between repeated D-pad steps while held.
+const PAD_REPEAT_RATE_MS: u64 = 85;
+
+/// Tracked hold/repeat state for one directional pad button.
+#[derive(Default)]
+struct RepeatKey {
+    held: bool,
+    next_ms: u64,
+}
+
+impl RepeatKey {
+    fn sync(&mut self, down: bool, now: u64) {
+        self.held = down;
+        self.next_ms = if down { now.saturating_add(PAD_REPEAT_DELAY_MS) } else { 0 };
+    }
+
+    fn poll(&mut self, down: bool, now: u64) -> bool {
+        if !down {
+            self.held = false;
+            self.next_ms = 0;
+            return false;
+        }
+        if !self.held {
+            self.held = true;
+            self.next_ms = now.saturating_add(PAD_REPEAT_DELAY_MS);
+            return true;
+        }
+        if now >= self.next_ms {
+            self.next_ms = now.saturating_add(PAD_REPEAT_RATE_MS);
+            return true;
+        }
+        false
+    }
+}
+
 /// Edge-tracked D-pad / face-button navigation for the open menu (no stick).
 #[derive(Default)]
 struct PadNav {
-    up: bool,
-    down: bool,
-    left: bool,
-    right: bool,
+    up: RepeatKey,
+    down: RepeatKey,
+    left: RepeatKey,
+    right: RepeatKey,
+    page_up: RepeatKey,
+    page_down: RepeatKey,
     accept: bool,
     cancel: bool,
     /// The last accepted menu inputs: input, source, when, and whether a copy from the other source
     /// has already been matched to it.
     recent: Vec<(Input, Source, u64, bool)>,
+}
+
+impl PadNav {
+    fn sync(&mut self, b: crate::pad::PadButtons, now: u64) {
+        self.up.sync(b.up, now);
+        self.down.sync(b.down, now);
+        self.left.sync(b.left, now);
+        self.right.sync(b.right, now);
+        self.page_up.sync(b.page_up, now);
+        self.page_down.sync(b.page_down, now);
+        self.accept = b.accept;
+        self.cancel = b.cancel;
+    }
 }
 
 /// Where a menu input came from.
@@ -996,28 +1051,32 @@ impl MenuHandler for NoMenu {
     }
 }
 
-/// D-pad up/down, Cross/A select, Circle/B back. No stick.
-/// Source of truth: SHVI samples the game pad every frame into `menupad.bin` (DualSense-safe),
-/// with XInput as a backup for Xbox pads.
-fn poll_pad_nav(_g: &Game<'_>, pad: &mut PadNav) -> Vec<Input> {
-    let b = crate::pad::read();
+/// D-pad up/down/left/right (with hold-to-repeat), Cross/A select, Circle/B back, L1/R1 page jump.
+fn poll_pad_nav(host_bits: u64, pad: &mut PadNav, now: u64) -> Vec<Input> {
+    let b = crate::pad::read(host_bits);
     let mut out = Vec::new();
     let edge = |held: bool, was: &mut bool| -> bool {
         let fire = held && !*was;
         *was = held;
         fire
     };
-    if edge(b.up, &mut pad.up) {
+    if pad.up.poll(b.up, now) {
         out.push(Input::Up);
     }
-    if edge(b.down, &mut pad.down) {
+    if pad.down.poll(b.down, now) {
         out.push(Input::Down);
     }
-    if edge(b.left, &mut pad.left) {
+    if pad.left.poll(b.left, now) {
         out.push(Input::Left);
     }
-    if edge(b.right, &mut pad.right) {
+    if pad.right.poll(b.right, now) {
         out.push(Input::Right);
+    }
+    if pad.page_up.poll(b.page_up, now) {
+        out.push(Input::PageUp);
+    }
+    if pad.page_down.poll(b.page_down, now) {
+        out.push(Input::PageDown);
     }
     if edge(b.accept, &mut pad.accept) {
         out.push(Input::Select);

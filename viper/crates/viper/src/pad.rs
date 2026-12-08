@@ -1,9 +1,10 @@
-//! Menu pad: SHVI sample + XInput + winmm joystick (DualSense / DirectInput).
+//! Menu pad: host runtime bus bridge (DualSense USB/BT, DS4, SDL3, XInput) + SHVI sample
+//! + XInput + winmm joystick (with proper Sony DualSense / DS4 Cross & Circle mapping).
 
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
-use viper_rt::sys;
+use viper_rt::{sys, win32};
 
 #[repr(C)]
 struct XInputGamepad {
@@ -28,11 +29,24 @@ const DPAD_UP: u16 = 0x0001;
 const DPAD_DOWN: u16 = 0x0002;
 const DPAD_LEFT: u16 = 0x0004;
 const DPAD_RIGHT: u16 = 0x0008;
+const BTN_LB: u16 = 0x0100;
+const BTN_RB: u16 = 0x0200;
 const BTN_A: u16 = 0x1000; // Xbox A / PlayStation Cross
 const BTN_B: u16 = 0x2000; // Xbox B / PlayStation Circle
 
+/// Bits in `viper_rt::bus::Header::host_pad_buttons`.
+pub const BUS_UP: u64 = 1 << 0;
+pub const BUS_DOWN: u64 = 1 << 1;
+pub const BUS_LEFT: u64 = 1 << 2;
+pub const BUS_RIGHT: u64 = 1 << 3;
+pub const BUS_ACCEPT: u64 = 1 << 4;
+pub const BUS_CANCEL: u64 = 1 << 5;
+pub const BUS_PAGE_UP: u64 = 1 << 6;
+pub const BUS_PAGE_DOWN: u64 = 1 << 7;
+
 static XINPUT_GET: AtomicUsize = AtomicUsize::new(0);
 static JOY_GET: AtomicUsize = AtomicUsize::new(0);
+static JOY_CAPS: AtomicUsize = AtomicUsize::new(0);
 
 fn resolve_xinput() -> Option<XInputGetStateFn> {
     let cached = XINPUT_GET.load(Ordering::Acquire);
@@ -42,13 +56,17 @@ fn resolve_xinput() -> Option<XInputGetStateFn> {
     if cached != 0 {
         return Some(unsafe { core::mem::transmute(cached) });
     }
-    for name in [
-        b"xinput1_4.dll\0" as &[u8],
-        b"xinput9_1_0.dll\0",
-        b"xinput1_3.dll\0",
+    for (name_str, name_nul) in [
+        ("xinput1_4.dll", b"xinput1_4.dll\0" as &[u8]),
+        ("xinput9_1_0.dll", b"xinput9_1_0.dll\0"),
+        ("xinput1_3.dll", b"xinput1_3.dll\0"),
     ] {
-        if let Some(f) = try_load(name, b"XInputGetState\0") {
-            XINPUT_GET.store(f as usize, Ordering::Release);
+        if let Some(p) = unsafe { win32::resolve_proc(name_str, "XInputGetState") } {
+            XINPUT_GET.store(p as usize, Ordering::Release);
+            return Some(unsafe { core::mem::transmute(p) });
+        }
+        if let Some(f) = try_load(name_nul, b"XInputGetState\0") {
+            XINPUT_GET.store(f, Ordering::Release);
             return Some(unsafe { core::mem::transmute(f) });
         }
     }
@@ -73,11 +91,20 @@ struct JoyInfoEx {
     reserved2: u32,
 }
 
+#[repr(C)]
+struct JoyCapsW {
+    w_mid: u16,
+    w_pid: u16,
+    _rest: [u8; 724],
+}
+
 type JoyGetPosExFn = unsafe extern "system" fn(u32, *mut JoyInfoEx) -> u32;
+type JoyGetDevCapsWFn = unsafe extern "system" fn(usize, *mut JoyCapsW, u32) -> u32;
 
 const JOYERR_NOERROR: u32 = 0;
 const JOY_RETURNALL: u32 = 0x0000_00FF;
 const JOY_POVCENTERED: u32 = 0xFFFF_FFFF;
+const SONY_VID: u16 = 0x054C;
 
 fn resolve_joy() -> Option<JoyGetPosExFn> {
     let cached = JOY_GET.load(Ordering::Acquire);
@@ -87,12 +114,49 @@ fn resolve_joy() -> Option<JoyGetPosExFn> {
     if cached != 0 {
         return Some(unsafe { core::mem::transmute(cached) });
     }
+    if let Some(p) = unsafe { win32::resolve_proc("winmm.dll", "joyGetPosEx") } {
+        JOY_GET.store(p as usize, Ordering::Release);
+        return Some(unsafe { core::mem::transmute(p) });
+    }
     if let Some(f) = try_load(b"winmm.dll\0", b"joyGetPosEx\0") {
-        JOY_GET.store(f as usize, Ordering::Release);
+        JOY_GET.store(f, Ordering::Release);
         return Some(unsafe { core::mem::transmute(f) });
     }
     JOY_GET.store(1, Ordering::Release);
     None
+}
+
+fn resolve_joy_caps() -> Option<JoyGetDevCapsWFn> {
+    let cached = JOY_CAPS.load(Ordering::Acquire);
+    if cached == 1 {
+        return None;
+    }
+    if cached != 0 {
+        return Some(unsafe { core::mem::transmute(cached) });
+    }
+    if let Some(p) = unsafe { win32::resolve_proc("winmm.dll", "joyGetDevCapsW") } {
+        JOY_CAPS.store(p as usize, Ordering::Release);
+        return Some(unsafe { core::mem::transmute(p) });
+    }
+    if let Some(f) = try_load(b"winmm.dll\0", b"joyGetDevCapsW\0") {
+        JOY_CAPS.store(f, Ordering::Release);
+        return Some(unsafe { core::mem::transmute(f) });
+    }
+    JOY_CAPS.store(1, Ordering::Release);
+    None
+}
+
+fn is_sony_joy(id: u32) -> bool {
+    let Some(caps_fn) = resolve_joy_caps() else {
+        return false;
+    };
+    let mut caps = JoyCapsW {
+        w_mid: 0,
+        w_pid: 0,
+        _rest: [0u8; 724],
+    };
+    let err = unsafe { caps_fn(id as usize, &mut caps, core::mem::size_of::<JoyCapsW>() as u32) };
+    err == JOYERR_NOERROR && caps.w_mid == SONY_VID
 }
 
 fn try_load(dll_nul: &[u8], proc_nul: &[u8]) -> Option<usize> {
@@ -118,6 +182,8 @@ pub struct PadButtons {
     pub right: bool,
     pub accept: bool,
     pub cancel: bool,
+    pub page_up: bool,
+    pub page_down: bool,
 }
 
 impl PadButtons {
@@ -129,11 +195,29 @@ impl PadButtons {
             right: self.right || o.right,
             accept: self.accept || o.accept,
             cancel: self.cancel || o.cancel,
+            page_up: self.page_up || o.page_up,
+            page_down: self.page_down || o.page_down,
         }
     }
 
     fn any(self) -> bool {
-        self.up || self.down || self.left || self.right || self.accept || self.cancel
+        self.up || self.down || self.left || self.right || self.accept || self.cancel || self.page_up || self.page_down
+    }
+}
+
+fn from_host_bus(bits: u64) -> PadButtons {
+    if bits == 0 {
+        return PadButtons::default();
+    }
+    PadButtons {
+        up: (bits & BUS_UP) != 0,
+        down: (bits & BUS_DOWN) != 0,
+        left: (bits & BUS_LEFT) != 0,
+        right: (bits & BUS_RIGHT) != 0,
+        accept: (bits & BUS_ACCEPT) != 0,
+        cancel: (bits & BUS_CANCEL) != 0,
+        page_up: (bits & BUS_PAGE_UP) != 0,
+        page_down: (bits & BUS_PAGE_DOWN) != 0,
     }
 }
 
@@ -150,18 +234,11 @@ fn read_shvi_menupad() -> PadButtons {
             ..PadButtons::default()
         })
     };
-    // SHVI's own file beside the running game first: it records releases too. menupad.bin is shared
-    // with VIctory's DualSense bridge, which SHVI never wrote a release to, so a released button stayed
-    // held and its next press was missed (2026-11-29).
     let dir = sys::exe_dir();
     if !dir.is_empty() {
         if let Some(p) = try_path(&sys::WidePath::join(&[&dir], "shvi\\menupad_shvi.bin")) {
             return p;
         }
-    }
-    // then VIctory's DualSense bridge, in the same game folder (a path fixed to one PC was removed for
-    // the public release, 2026-11-29)
-    if !dir.is_empty() {
         if let Some(p) = try_path(&sys::WidePath::join(&[&dir], "shvi\\menupad.bin")) {
             return p;
         }
@@ -198,6 +275,8 @@ fn read_xinput() -> PadButtons {
             right: (b & DPAD_RIGHT) != 0,
             accept: (b & BTN_A) != 0,
             cancel: (b & BTN_B) != 0,
+            page_up: (b & BTN_LB) != 0,
+            page_down: (b & BTN_RB) != 0,
         };
     }
     PadButtons::default()
@@ -228,20 +307,24 @@ fn read_winmm_joy() -> PadButtons {
         if err != JOYERR_NOERROR {
             continue;
         }
-        // POV hat: 0=N, 4500=NE, 9000=E, … 18000=S. DualSense D-pad is usually the hat.
         let pov = info.pov;
         let up = pov == 0 || pov == 4500 || pov == 31500;
         let down = pov == 18000 || pov == 13500 || pov == 22500;
-        // DualSense DI: Square=bit0 Cross=bit1 Circle=bit2 Triangle=bit3.
-        // Xbox / generic DI: A=bit0 B=bit1.
+        let left = pov == 27000 || pov == 22500 || pov == 31500;
+        let right = pov == 9000 || pov == 4500 || pov == 13500;
         let b = info.buttons;
-        let (accept, cancel) = if (b & 0x0C) != 0 {
+        // Sony DualSense / DualShock 4 HID-to-DirectInput button order:
+        // bit0 = Square, bit1 = Cross (Accept), bit2 = Circle (Cancel), bit3 = Triangle,
+        // bit4 = L1, bit5 = R1.
+        // Generic / Xbox DirectInput order: bit0 = A (Accept), bit1 = B (Cancel), bit4 = LB, bit5 = RB.
+        let sony = is_sony_joy(id);
+        let (accept, cancel) = if sony {
             ((b & 0x02) != 0, (b & 0x04) != 0)
         } else {
             ((b & 0x01) != 0, (b & 0x02) != 0)
         };
-        let left = pov == 27000 || pov == 22500 || pov == 31500;
-        let right = pov == 9000 || pov == 4500 || pov == 13500;
+        let page_up = (b & 0x10) != 0;
+        let page_down = (b & 0x20) != 0;
         let pad = PadButtons {
             up,
             down,
@@ -249,18 +332,22 @@ fn read_winmm_joy() -> PadButtons {
             right,
             accept,
             cancel,
+            page_up,
+            page_down,
         };
-        if pad.any() || info.button_number > 0 || pov != JOY_POVCENTERED {
+        if pad.any() {
             return pad;
         }
-        // Device present but idle — still prefer it over nothing so we don't skip to next.
-        return pad;
     }
     PadButtons::default()
 }
 
-/// D-pad + Cross/A + Circle/B from every backend we have.
-pub fn read() -> PadButtons {
+/// D-pad + Cross/A + Circle/B + L1/R1 from the host runtime bus and Win32 backends.
+pub fn read(host_bus_bits: u64) -> PadButtons {
+    let host = from_host_bus(host_bus_bits);
+    if host.any() {
+        return host;
+    }
     read_shvi_menupad()
         .or(read_xinput())
         .or(read_winmm_joy())
