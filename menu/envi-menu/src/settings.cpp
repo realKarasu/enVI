@@ -11,6 +11,37 @@ std::wstring path() { return util::dataDir() + L"settings.ini"; }
 int g_waiting = -1;  // the hotkey waiting for a key press (Menu Settings > Hotkeys), or -1
 int g_languageChoice = 0;
 
+// Reload enVI: ViceHook reloads its plugins on Insert, polled once a frame while the game has the focus, and exports no
+// call for it. The key is held long enough for a frame to see it, by a thread with its own reference to this copy: the
+// reload unloads the copy while the key is still down.
+DWORD WINAPI pressInsert(void* self) {
+    INPUT in{};
+    in.type = INPUT_KEYBOARD;
+    in.ki.wVk = VK_INSERT;
+    in.ki.wScan = 0x52;
+    in.ki.dwFlags = KEYEVENTF_EXTENDEDKEY;
+    SendInput(1, &in, sizeof(in));
+    Sleep(150);
+    in.ki.dwFlags |= KEYEVENTF_KEYUP;
+    SendInput(1, &in, sizeof(in));
+    FreeLibraryAndExitThread(static_cast<HMODULE>(self), 0);
+}
+
+void reload() {
+    DWORD pid = 0;
+    GetWindowThreadProcessId(GetForegroundWindow(), &pid);
+    if (pid != GetCurrentProcessId()) return util::notify("Click in the game window first, then try again");
+    HMODULE self = nullptr;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, reinterpret_cast<LPCWSTR>(&pressInsert), &self)) return;
+    // The new copy starts with these off: the game must agree.
+    player::reset();
+    world::reset();
+    ui::close();
+    HANDLE t = CreateThread(nullptr, 0, pressInsert, self, 0, nullptr);
+    if (t) CloseHandle(t);
+    else FreeLibrary(self);
+}
+
 struct NativeCheck { const char* feature; const char* name; uint64_t id; };
 // The natives each feature group stands on, checked with nativeExists in the running game.
 const NativeCheck kChecks[] = {
@@ -209,6 +240,7 @@ int buildMenu() {
             util::notify("Data files reloaded");
             addons::event(KEROSENE_EVENT_DATA_RELOADED);
         })
+        .action("Reload enVI", "Reloads the menu without restarting the game. Player and world effects are switched off first.", reload)
         .action("Turn Everything Off", "Switch off every enVI effect: player, world, visuals, NPC, freecam, noclip.", [] {
             freecam::ghost(false);
             freecam::setActive(false);

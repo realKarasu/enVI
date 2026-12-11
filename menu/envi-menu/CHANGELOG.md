@@ -16,6 +16,12 @@ Fixed
   the story; the menu says so when you reach it).
 - **Set BuckMe works again.** It also repairs an account filled past its limit by an earlier version: the old amount
   is replaced with money you can spend.
+**The menu reloads from the menu.**
+
+Added
+- **Reload enVI** (Menu Settings): reloads the menu without restarting the game, a new version included. It presses
+  ViceHook's reload key (Insert) for you.
+
 **Bodyguards follow again after fights, find aimed peds with aim assist, and can chase Ped ESP targets and form up at four spacings.** These are optional, off by default except Normal spacing.
 
 Added
