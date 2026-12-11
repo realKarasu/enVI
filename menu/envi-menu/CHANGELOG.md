@@ -5,6 +5,574 @@ Kerosene was called Vice VI up to 0.4.2-alpha; entries before 0.5.0 use the old 
 Versions follow MAJOR.MINOR.PATCH with a tag while in development (`-alpha`, `-beta`). The version lives in
 `src/version.h`; bump it and add an entry here for every build you hand out.
 
+## Unreleased
+
+**BuckMe money added from the menu can be spent.**
+
+Fixed
+- **BuckMe money you can spend** (Player > Cash & Bank, [#53](https://github.com/ACDevkit/Kerosene/issues/53)). Add
+  BuckMe and Lock BuckMe wrote the number into the account's item: it showed, but the game wouldn't take payments from it.
+  They now pay it in through the game's own transaction, as a deposit does, up to the account's own limit (it grows with
+  the story; the menu says so when you reach it).
+- **Set BuckMe works again.** It also repairs an account filled past its limit by an earlier version: the old amount
+  is replaced with money you can spend.
+**Bodyguards follow again after fights, find aimed peds with aim assist, and can chase Ped ESP targets and form up at four spacings.** These are optional, off by default except Normal spacing.
+
+Added
+- **Aimed-ped fallbacks:** free aim, the game's lock-on target, then a 12-degree / 60 m camera cone, with `bg aim` diagnostics.
+- **Auto-attack Ped ESP Hostiles:** engage peds Ped ESP marks hostile, that are shooting, or that fight your guards, inside `vis_ped_dist`.
+- **Pursue Gang Peds and Pursue Hostiles (experimental):** send up to `Point Guards` guards after gang or hostile targets within `Pursuit Radius`, with provoke / retry / give-up states and `bg esp`, `bg trace` diagnostics.
+- **Formation Spacing:** Tight, Normal, Loose and Wide offsets for the follow formation, with matching regroup and catch-up thresholds.
+- **Pursuit cooldown:** a failed chase leaves the target alone for 30 s instead of re-issuing every 6 s; dead guards are cleaned up and no longer saved.
+- **Wait outside or patrol when you go inside (experimental):** guards hold the entrance or walk a loop around the building within a defend radius, then rejoin you outside. `bg inside` and `bg station` show the probe and posts.
+- **Climb and vault when stuck (experimental):** an opt-in stall fallback that probes the obstacle and issues a climb, vault or straight go-to, with drop, water and give-up limits. `bg path` and `bg climb` show the state and raw probe.
+- **Bodyguard menu submenus:** Status, Hire, Orders, Behaviour, Targets & Pursuit, When You Go Inside, Climb & Vault and Your Guards keep the page short instead of one long list.
+- **Most-used bodyguard actions at the menu root:** Spawn Squad, Squad Size, Weapons, Attack Aimed Target, Follow Me, Hold Position, Bring Guards to Me and Dismiss All are one press from the root, using the same row builders as the Hire and Orders submenus.
+
+Fixed
+- **Bodyguards stop following after a fight:** ordered foes now expire, targets clear and re-task as soon as the foe list empties, and one `after you` reading no longer triggers a reclaim loop.
+- **Recruit / Attack Aimed Target with aim assist:** the aimed-ped lookup no longer depends on free aim alone, and a failed lookup says which method found nothing.
+- **Silent bodyguard spawn failures:** refused, busy and failed spawns now log why.
+- **Bodyguard weapon loadouts:** the last Weapons entry is an explicit Unarmed choice, issued loadouts are verified with `HAS_PED_GOT_WEAPON`, and a guard that loses its set is re-armed (`bg arm`, `bg rearm`).
+- **Pursuit churn after repeat failures:** a target now cools down 30 s for the guard, 90 s squad-wide after a second failure and 300 s after a third, and the skip log says how long, how many failures and whose cooldown it is. Failures within one 15 s burst count as one episode, stale cooldowns decay, gang targets cap at 90 s, guards try the next candidate instead of idling, a fresh squad clears the memo, and duplicate start lines are suppressed. The Weapons entry "Unarmed" is now **Own Weapons**, which issues no loadout.
+- **Guards that spawn without a gun:** Own Weapons now gives the default set when a guard has nothing, partial loadouts fill their missing guns via item gives, the queued fallback keeps the resolved set, and pursuit waits until a guard has a weapon instead of chasing to a `no combat` end.
+- **Melee loadout:** a new Melee Weapons entry issues machetes, bats, knives, crowbars or knuckles as item gives, treats melee as armed for pursuit, and closes to 2.5 m before engaging with a 0.8 m chase stop.
+
+Known limits
+- **Pursuit can end `no combat`:** on game 1.0.2.1 `IS_PED_IN_COMBAT` often reads 0 for a guard that is actually shooting, so a 6 s no-combat give-up can fire during a real fight. See `docs/KNOWN-LIMITS.md`.
+
+## 0.10.2-alpha (2026-12-10)
+
+**Vehicle Mods (live custom paint and nitrous), every controller working in the menu and the game with nothing to install, WASD driving with the menu open and under larp (the menu left larp's F5), darner loading Kerosene again, a one-question installer, and update.bat keeping every copy up to date.** Also new: MiniXS and bandaid.
+
+Thanks to [Marek-Codex](https://github.com/Marek-Codex) ([#49](https://github.com/ACDevkit/Kerosene/pull/49), co-author:
+the larp F5 / F8 clash behind [#43](https://github.com/ACDevkit/Kerosene/issues/43) and
+[#39](https://github.com/ACDevkit/Kerosene/issues/39); [#23](https://github.com/ACDevkit/Kerosene/pull/23), co-author:
+live custom paint and nitrous), and to chithung666, linivx2 and Gamen0ut for the reports and
+the workaround.
+
+Fixed
+- **A pad that works in the game but not in the menu.** Kerosene now reads DualShock 4, DualSense, DualSense Edge and
+  Switch Pro pads itself (HID, USB or Bluetooth, read only), so they work the menu under every layer.
+- **The d-pad moving the game while the menu is open.** The game's own pad input (GameInput) no longer gets the d-pad,
+  A and B while the menu is open, whatever reads the pad. `pad_game_filter=0` turns it off.
+- **Kerosene not loading under darner v2026.12.08.01 and newer (#60).** That darner loads mods only with
+  `DARNER_MODS=1` in its `darner-settings.txt`. `install.bat` adds it (and takes out `DARNER_NO_MODS`), keeping your
+  other settings and saving the old file; it follows darner's home (`%LOCALAPPDATA%\darner`, the folder picked in
+  darner's F1 menu, or `DARNER_HOME`) wherever darner.exe is. Confirmed by the reporter.
+- **W and S stopping driving after opening the menu under larp (#43, #39).** larp's builds since 2026-12-06 (LarpCity,
+  MiniXS, Vodka, bandaid) use F5 to force on-foot mode and F8 for the vehicle camera's auto-center, and Kerosene's menu
+  was on F5: every opening flipped force on-foot, so after an odd number W and S stopped driving while A and D steered.
+  Under larp the keys are now F4 menu, F3 clean recording, F1 Ghost Observer, F11 noclip, F12 First Person, and F5 and
+  F8 are larp's; a saved F5 or F8 goes back to automatic with a notification. Nerr keeps F1 to F4 (its panels), so it
+  gets keys of its own (F5 menu, F8 clean recording, Home Ghost Observer), and MiniXS too (F4 menu, F2 clean, Home
+  Ghost Observer, End First Person: it also uses F1, F3, F10 and F12). From PR #49 by Marek-Codex (co-author).
+- **settings.ini losing the Visuals settings.** Its header stuck to the first setting on every save; fixed, and files
+  already written that way are read back correctly.
+
+Added
+- **Vehicle Mods** (in Vehicle Options), the start of vehicle modification. Custom paint in any colour,
+  primary and secondary, live as you change it (Live Paint on), or with Apply Paint; 13 presets, Secondary Same As
+  Primary and Restore Original Paint. The colour is matched to the nearest of the game's own paints (about 4,000, read
+  from its mod-item catalog) and fitted the way the mod shop does, so it stays on the car. Nitrous fits or takes off the
+  basic nitrous part; **Unlimited Nitrous** (EXP) fits it if needed and keeps the tank full, and Refill Nitrous fills it
+  once; turning Unlimited off or changing car takes back what Kerosene fitted. A car that can't be modded says so. From
+  PR #23 by Marek-Codex (co-author); paint catalog offsets and nitrous natives from letilav0/VISE (MIT). To confirm in
+  game; engine, brakes and gearbox parts stay N/A.
+- **No DS4Windows or Steam Input needed in the game.** Under VIctory, foxhound, Ocean Drive and darner, a pad the layer
+  can't read is shown to it as an Xbox pad, inside the game, only then, and never next to a real Xbox pad, DS4Windows
+  or Steam Input. `pad_emulation=0` turns it off.
+- **SDL3.dll for larp builds without one.** The larp zip carries the official SDL 3.4.22 and `install.bat` adds it only
+  where there's none, so plain larp reads PlayStation and Switch pads. A layer's own is never replaced.
+- **Button labels that follow the pad:** cross / circle / R1 on PlayStation, B / A / R on Nintendo (8BitDo in Switch
+  mode too).
+- **WASD with the menu open.** Only the menu's own keys (arrows, numpad, Enter, Backspace, the menu key) are kept from
+  the game, on every layer; typing, setting a hotkey, freecam and noclip still keep every key. `menu_keys_only=0` brings
+  back the old whole-keyboard block.
+- **W and S drive on every layer.** In the driver's seat, where a layer leaves W / S as the stick, Kerosene adds the
+  throttle and brake; a layer that gets it right is unchanged. A backstop to the F5 fix above (larp's force on-foot left
+  on, a seat the layer misreads). `keyboard_driving=0` turns it off.
+- **update.bat, the updater.** In the zip and in the Kerosene folder of every install: double-click it (game closed)
+  and it finds every copy of Kerosene on the PC (as install.bat finds the layers, plus every folder install.bat
+  installed into, noted in `%LOCALAPPDATA%\Kerosene\installs.txt`), shows each one's version and asks first. Older
+  copies get the newest release from GitHub (git.kerosene.gg, its mirror, when GitHub doesn't answer; pre-releases
+  count): only the zip they need is downloaded, checked against the release's SHA-256 list, and that release's own
+  install.bat puts it in, so every layer's files go where the new version puts them and the old ones go to
+  Kerosene-backup. Never anywhere new unless you paste a folder (`update.bat "<folder>"`), never a downgrade, nothing
+  when all is current; `/check` only shows what it would do. It works from 0.10.2 on: install 0.10.2 by hand once.
+- **A simpler installer.** Double-clicked, `install.bat` asks: [1] Find my game for me, or [2] I'll paste the folder
+  (the one you start the game from; it works out where mods go and tells you if you need the other zip). Every "found
+  it" question also offers P to paste another folder. `install.bat "<folder>"` does the same.
+- **MiniXS** (`MiniXS.exe`, a fork of larp): menu on F4, installed into `%LOCALAPPDATA%\larp\mods` with no loader
+  (`install.bat minixs` from either zip).
+- **bandaid** (dasidk/bandaid, a larp fork run from source): menu on F4, installed beside `target\release\bandaid.exe`
+  as for Vodka; larp built from source the same way. Supported from its README, not tried in game yet.
+
+Changed
+- **A mirror at git.kerosene.gg.** [git.kerosene.gg/ACDevKit/Kerosene](https://git.kerosene.gg/ACDevKit/Kerosene)
+  mirrors [GitHub](https://github.com/ACDevkit/Kerosene), which stays Kerosene's home (code, releases, issues); each
+  release's files are on both, and kerosene.gg's download links and update.bat use whichever is up.
+- **Up-to-date menu descriptions.** The main menu's descriptions list what each menu has now, and Menu Settings > About
+  credits larp's hotkeys and Vehicle Mods (Marek-Codex) and SDL 3. Vehicle Mods is in Vehicle Options, so the main menu keeps its 18 entries.
+
+Known limits
+- The in-game Xbox-pad emulation passed every test outside the game but hasn't been seen in a game yet on VIctory,
+  foxhound or Ocean Drive; bandaid hasn't been tried in game. KNOWN-LIMITS says what to send if either doesn't work.
+- A darner update that resets its settings can take `DARNER_MODS=1` out again: run `install.bat` again (or
+  `update.bat`).
+- Some antivirus programs distrust a batch file that downloads: `update.bat` is plain text (open it in Notepad), only
+  downloads from GitHub or git.kerosene.gg over HTTPS, and installs nothing it can't check against the release's
+  SHA-256 list. If one blocks it, install the new zip with `install.bat` as before.
+- Vehicle Mods hasn't been tried in game yet. Paint lands on the nearest of the game's own paints, so a colour can be a
+  shade off; a vehicle that can't be modded ignores it (the menu says so). Unlimited Nitrous and Refill Nitrous are EXP:
+  their natives come from VISE's static research.
+
+Developer notes
+- New `src/pads.cpp`: the HID reader (its own thread and module reference, ends 3 s after the last read), and nine x64
+  stubs in memory of their own, never freed, that let go by themselves 0.4 s after Kerosene stops and are shared after
+  a hot reload: GameInput's GetGamepadState (menu buttons, and the W / S triggers), GetKeyCount and GetKeyState; XInput's
+  GetState, GetCapabilities and SetState (the emulation); GetAsyncKeyState / GetKeyState, GetKeyboardState and
+  GetRawInputData (menu keys). All checked with Windows' calling convention. `pads::block` is now the one way to keep
+  input from the game; `game::driverSeat()` drives the W / S check.
+- Tests: `tests\pads\run-pads-test.cmd` (filters, reader, emulation, keyboard driving; `live` shows your pads), the
+  simulator's `KEROSENE_SIM_PAD=1` and `KEROSENE_SIM_LAYER=larp / larp-migrate / minixs / minixs-migrate / nerr /
+  nerr-migrate` (each layer's keys, and saved keys that are the layer's own going back to automatic), and installer cases for MiniXS (M1-M7), SDL 3
+  (S1-S6), darner (D1-D10), a pasted / named folder (P1-P8) and bandaid (B1-B7).
+- `tools\get_sdl3.cmd` fetches the pinned SDL release (SHA-256 checked) for `release.bat` and `test_build.cmd`; no DLL
+  goes into the repository. `test_build.cmd` also covers MiniXS, bandaid and darner's `DARNER_MODS`.
+- New `src/vehcustom.cpp` (the Vehicle Mods page) and, in `src/vehmods.cpp`, `vmods::paints()` / `nearestPaint()`: the
+  game's paint items read once from its mod-item catalog inside SEH (1.0.2.1 only, at most 3 tries). Notes in
+  `research/paint/NOTES.md`.
+- `install.bat /list` and `/which "<folder>"` (for update.bat; they change nothing) print one line per copy:
+  `KEROSENE-INSTALL|layer|zip|what to pass to install.bat|mods folder|version`. The version comes from the
+  `KEROSENE-VERSION:<version>:` string Kerosene.asi now carries (main.cpp), or for older builds from its
+  `v<version>` string. The installer writes `Kerosene\version.txt` and notes each mods folder in `installs.txt`.
+- `release.bat` puts `update.bat` in both zips and in `mods\Kerosene` (with `mods\Kerosene\updater\install.bat`),
+  and writes `dist\Kerosene-<version>-SHA256SUMS.txt`, which must be attached to the release with the zips
+  (`tools\publish_release.ps1 -Assets`): update.bat skips a release without it. Tests: installer cases I1-I4 and
+  update.bat cases U1-U15 in `tests\installer\run-tests.cmd` (a local release feed stands in for the servers:
+  `KEROSENE_UPDATE_FEED`).
+- Logs: `pads:` and `keyboard:` lines say how input reaches the menu and the game; `vehicle mods:` lines say what was
+  painted or fitted, and `vmods:` the paint catalog count per slot.
+
+## 0.10.1-alpha (2026-12-09)
+
+**Nerr and Vodka, play as or copy any NPC, Saved NPCs, Infinite Fuel and Focus, Criminal Profile, Relationship, six
+stars and a working Reveal Map.** The larp zip works on Nerr and on [Vodka](https://github.com/skuza-oss/vodka), skuza's
+fork of larp, and `install.bat` finds both. You can take over a person in the street or become a copy of anyone, keep
+twenty people with their outfits and star any model's looks, keep your tank and your Focus full, set and lock Jason's
+and Lucia's criminal profile and relationship, go to six stars and lock your wanted level, cash and BuckMe, and clear
+the map's fog. Add Cash now works from $0. Everything new was checked in game on 1.0.2.1.
+
+Thanks to [woxa99](https://github.com/woxa99) ([#20](https://github.com/ACDevkit/Kerosene/pull/20): Vodka, the NPC
+features, Unlimited Focus), [Gamen0ut](https://github.com/Gamen0ut) ([#54](https://github.com/ACDevkit/Kerosene/pull/54)-[#58](https://github.com/ACDevkit/Kerosene/pull/58):
+fuel and no key, Irredeemable, Refill Focus, Relationship, six stars and the locks),
+[lixiangwuxian](https://github.com/lixiangwuxian) ([#35](https://github.com/ACDevkit/Kerosene/pull/35): Criminal Profile)
+and [Kyuhl](https://github.com/Kyuhl) ([#48](https://github.com/ACDevkit/Kerosene/pull/48): Reveal Map). Also fixed: a
+freeze, then a crash, under Nerr when a Bluetooth controller disconnected.
+
+Added
+- **Nerr support.** The larp zip works on Nerr (Nerr-Windows-x64, 4.0 r5): Nerr keeps larp's layout in its `runtime`
+  folder. `install.bat` finds Nerr by itself (searching, the running game, or the Nerr folder dragged onto it, also
+  its `runtime` or `runtime\bin` folder) and installs into `runtime`; Kerosene copied by hand into Nerr's own folder,
+  where nothing loads it, is moved to the backup. It leaves Nerr's `runtime\mods\Menyoo` alone and warns when Nerr's
+  own "Load local DLL and ASI mods" is on. Tested in game: menu, noclip, wardrobe, model change, vehicle spawning.
+  `tests\installer\run-tests.cmd` has Nerr cases (N1-N9). The install guide in the larp zip (`INSTALL.txt`) has a NERR
+  section (where the files go, Nerr's keys, how to uninstall), and the README, ADDONS and KNOWN-LIMITS cover Nerr.
+- **Vodka support** (the Vodka port by woxa99, pull request #20). Kerosene tells Vodka apart by its program,
+  `vodka.exe` (or `larp.exe` with `vodka-launcher.exe` beside it, as in Vodka's releases before the rename), and keeps
+  off Vodka's own keys: F5 (force on foot), F6 (cursor lock), F7 (first person), F8 (vehicle camera auto-center), F9
+  (performance HUD) and F10 (settings menu). The automatic keys there are **F4** for the menu, F3 clean recording, F2
+  Ghost Observer, F11 Noclip and F12 First Person. A key saved earlier that Vodka uses goes back to automatic with a
+  notification. Before this, Kerosene took Vodka for VIctory and put the menu on F7, Vodka's first-person key, and
+  First Person on F5, its on-foot toggle. Menu Settings > Hotkeys names the layer, and First Person says Vodka has its
+  own. **The larp zip and its installer:** Vodka has no `bin` folder: it loads `xinput1_4.dll` from beside
+  `vodka.exe`. `install.bat` finds Vodka (from the Vodka launcher's settings, a running Vodka, the folder used last
+  time or the same search as larp's, all in one pass), puts the zip's `bin\xinput1_4.dll` beside `vodka.exe` and the
+  `mods` folder next to it, asks before replacing another mod's `xinput1_4.dll`, saves what it replaces in
+  `Kerosene-backup`, and warns when a `mods\ViceHook.dll` one folder up would load instead. When it finds more than
+  one of larp, Nerr and Vodka it lists them by name and asks. It never changes Vodka's own files, and Vodka's updater
+  leaves Kerosene's alone. `tests\installer\run-tests.cmd` has Vodka cases (K1-K16). The larp zip's `INSTALL.txt` has
+  a VODKA section, and the README, the VIctory/darner guide and the addon guide cover Vodka.
+  `release/vicehook-vodka-loader.patch`, from the same pull request, is an optional change to ViceHook's loader: it
+  already finds `mods\` beside `vodka.exe`, and with the patch it never takes one from the folder above under Vodka.
+- **Play as Nearest NPC** (Peds; from woxa99's pull request #20, through the same control switch as the Model Changer). Take over the person
+  you face within 10 m (else the nearest) who is on foot and play as them, in their own clothes; **Restore Original Character** brings you
+  back, and they stay in the world. Not story characters (taking Lucia while you're Jason would hand the story a ped
+  it doesn't expect), the cast of a story scene (only the street's own people: taking the prison prologue's
+  inmates crashed the game), your bodyguards, animals (Peds > Animals) or anyone in a vehicle. Your story character is kept
+  hidden as for a model change, and comes back by itself if the NPC dies; you can go from one NPC to the next, or to
+  any model in the Model Changer. **NPC Inspector > Play As Selected Ped** does the same for the ped you selected.
+  Not while you're in a vehicle, during a character switch or with the screen faded out.
+  Beyond the pull request: the NPC you leave goes back to the world as it was. God Mode, Invisible and Freeze, which
+  the Player page keeps putting on the ped you control, are taken off it again (before, a ped you played as with God
+  Mode on stayed invincible), and the game may stream it out again. The pull request's mission and cutscene checks
+  are left out: they asked three unnamed natives by guess, and a wrong guess would refuse the switch in free roam (the
+  Model Changer has no such check either). The NPC is moved onto the spot you stood on, not 1.5 m beside it (which
+  could be inside a wall), unless you were an NPC yourself, who stays there.
+- **Copy Nearest NPC** (Peds). Become a copy of the person you face, their model in the clothes they wear, the way
+  Saved NPCs' Become Them does; they stay where they are. It works on anyone, the people of a story scene too, who
+  can't be taken over. Restore Original Character brings you back.
+- **Saved NPCs** (Peds; woxa99's idea from pull request #20). Twenty slots, kept between game sessions in
+  `Kerosene\saved_npcs.ini`. **Save Person You're Facing** (within 10 m, else the nearest) and **Save NPC Inspector's
+  Ped** at the top save them with their model and exact outfit into the first free slot. Each saved person opens their
+  own page: **Spawn Them** (3 m in front of you, dressed as they were), **Become Them** (Restore Original Character
+  brings you back), **Replace With** the person you face or the inspector's ped, and **Delete**; Right on them spawns
+  them at once. Several can stand around together (Despawn Previous is the Ped Spawner's). The outfit is saved and put
+  back by the Wardrobe's outfit code (every piece by its key, as Wardrobe > Outfits does), not the pull request's:
+  that kept one outfit hash per NPC, read through an unnamed native, and asked the game's outfit task for it again, so
+  an NPC in a mix of pieces (which has no such hash) came back in its model's default clothes. Clothes with no key of
+  their own (a model with looks, such as the prison's guards and inmates, `m_int_prolo_f_00` with 72) only come back
+  as the look they belong to, and the game doesn't say which look a ped wears. So the first save of such a model
+  learns the pieces of each of its looks whose files are in, on a hidden ped under you (a few seconds, once: they're
+  kept in `Kerosene\look_items.ini`), and every save picks the look holding the ped's pieces, or the closest one, and
+  keeps `look:N`; the slot shows it ("M Int Prolo F 00, look 12"). Looks are never tried on a ped you can see or on
+  you, and a second press of Right while a save runs is ignored. A slot saved before this (as the model alone) says to
+  save it again.
+- **Saved Character Looks** (Peds, EXP; from woxa99's pull request #20). Press **Right** on a look in **Character Looks**
+  (any Clothing page, or the Wardrobe while you're a model) to star it; up to 150 starred looks are kept between game
+  sessions in `Kerosene\saved_character_looks.ini` (model and look number). In **Peds > Saved Character
+  Looks** each one opens its own page: **Spawn in This Look** (3 m in front of you), **Become This Look** or **Remove
+  Star**; Right on it spawns it at once. A starred look shows **Starred** on its row.
+- **Select Nearest Ped** on the ped Clothing page (Peds > Ped Spawner > Clothing, NPC Inspector > Clothing; from
+  woxa99's pull request #20): the page dresses the person you face within 10 m instead, else the nearest within 40 m,
+  who becomes the NPC Inspector's ped too.
+- **Infinite Fuel, Refuel and No Key Needed** (Vehicle Spawner and Vehicle Options; Gamen0ut, pull request #54; all four checked in game on
+  1.0.2.1). A spawned modern car asked for "Clone Key" and wouldn't start until the story gives the Key Cloner (chapter
+  3): **Vehicle Spawner > No Key Needed** (on by default) unlocks every car you spawn and clears its immobilizer, as it
+  appears and again 1 s and 4 s later, and **Vehicle Options > Unlock (No Key)** does it for the car you're in (lock
+  state 1, then 0xE0EF4FFB6A7C23C7 / 0xEF7185CF3B34C7C6 with FALSE, as oakboat/gta6master and VISE do). **Refuel**
+  fills the tank (its row shows the fuel left) and **Infinite Fuel** keeps the tank of the car you're in full, on the
+  petrol natives from VISE's analysis of 1.0.2.1; the car you leave burns fuel again. Kerosene sets the tank's minimum
+  when you change cars and checks it every few seconds, instead of every half second.
+- **Unlimited Focus** and **Refill Focus** (Player, beside Unlimited Stamina; Unlimited Focus from woxa99's pull request
+  #20, Refill Focus from Gamen0ut's pull request #56). The Focus meter, the bar behind slow motion while you aim, is the
+  player's special ability (slot 0). Unlimited Focus tops it up four times a second through the game's own charge
+  native, so slow motion lasts as long as you aim; Refill Focus fills it now, and its row shows the meter (13 is full at
+  Focus level 1). For whoever you control, while their Focus is on: a character the story hasn't given Focus yet is left
+  alone. Through the named special-ability natives #56 checked in game (the bar stayed full through 45 s of Focus), not
+  #20's unnamed setter; nothing in the game is patched.
+- **Criminal Profile** (Player; lixiangwuxian, pull request #35, and Gamen0ut, pull request #55). Jason's and Lucia's
+  profile, Professional, Hardened, Violent, Psycho or Irredeemable: pick one and press Enter and the character has it at
+  once (the pause menu and the check-in screen follow), set the exact **Score** behind it (-100 to +10), or **Lock** it,
+  so the game's changes as you play are undone within a second. The profile is the game's "temperament" score, set
+  through the game's own setter (#35's research; #55 moved it a step at a time through the crime-event native, which
+  isn't needed); Irredeemable is a separate condition, set and taken away at once (#55, checked in game, kept through a
+  save / reload). Both pull requests' locks are one here, checking once a second and stepping in only when the game moves it.
+- **Relationship** (Player; Gamen0ut, pull request #57, checked in game on 1.0.2.1). Jason and Lucia's relationship, 0
+  to 100: the value and the range the story allows right now, **Set Relationship** to any value (even outside that
+  range, with the matching grade) and **Lock Relationship**. The game refuses a value outside the range, so, as
+  oakboat/gta6master does, the range is widened for the call and put back at once, with every field checked first
+  (game build 1.0.2.1 only). Kerosene's version builds for the simulator too (#57's game-memory code was Windows-only).
+- **Six stars and Lock Wanted Level** (Player > Wanted Level, a new page; Gamen0ut, pull request #58, checked in game). The wanted rows
+  get a page of their own (Never Wanted stays on the Player page too, and the Wanted Level row shows your stars): Clear
+  Wanted Level, Stars **0 to 6**, Set Wanted Level and **Lock Wanted Level** (set back within a second; Never Wanted
+  wins). A raise to 6 used to stop at 5: the wanted score is capped one point under the 6-star threshold, and the game
+  lifts that cap itself (SET_MAX_WANTED_LEVEL(6) and _SET_MAX_WANTED_LEVEL_2(20000), traced in game) when it gives the
+  6th star, so level 6 does the same; any lower level puts the 5-star cap back. #58's separate 6 Stars switch is the
+  6 on the Stars row here (Lock keeps it).
+- **Lock Cash and Lock BuckMe** (Player > Cash & Bank; Gamen0ut, pull request #58, checked in game). Lock Cash keeps
+  your story character's wallet at its locked amount (spending and earning are undone within 2 s; spent to $0, it's
+  paid back in the new Add Cash way); Lock BuckMe tops the balance back up when it drops. Add / Set change the amounts
+  they keep.
+- **Reveal Map works at last** (World; Kyuhl, pull request #48). The fog reveal native does nothing for a fog-map hash it doesn't
+  know, which is why every name tried did nothing: read from the running game, there is one fog map, 0x36548962. Reveal
+  Map clears the fog from the whole pause map (about 420,000 points, a few milliseconds of calls a frame instead of #48's
+  fixed 500, so it's quicker without a stutter). It can't be undone (the cleared fog is saved, and the game can only fog
+  the whole map again), so it asks for a second press.
+
+Fixed
+- **A freeze, then a crash, when a Bluetooth controller dropped under Nerr** (ViceHook, `larp-support` commit
+  a204bbb). ViceHook read the layer's SDL gamepads by calling SDL from the game's script thread; while Nerr's input
+  thread held SDL's lock for a dropped DualSense, the game waited on it until its watchdog ended it. ViceHook now keeps
+  what the layer itself reads through SDL_GetGamepadButton and SDL_GetGamepadAxis and never calls SDL. Pads still reach
+  Kerosene the same way under every larp. ViceHook still reports 0.3.2.
+- **The Wardrobe mixed up peds** (since 0.10.0). It kept what it knows of each ped (the look it put on, the clothes to
+  put back, Stay Undressed) under the first half of the ped's handle, which in this build is the same for every ped
+  of a session, so each ped it touched wiped the last one's. It now keys by the whole handle (Animal Controls too).
+- **The larp install guide listed the wrong hotkeys** for Ghost Observer and First Person: under larp they are F4 and
+  F12 (since 0.9.1), not F6 and F5.
+
+Changed
+- **Add Cash works from $0, and for the character you control** (Player > Cash & Bank, EXP, build 1.0.2.1). It pays
+  the character's own inventory through the game's own transaction, as when the story pays you, so the game creates the
+  cash item for an empty wallet (before, you needed at least $1 first), and an NPC or model you play as that has a
+  wallet of its own gets the cash. The **Cash** row shows the cash of the character you control ($0 for an empty wallet,
+  "no wallet" for an NPC without one), and Add Cash only reports success once the balance has gone up. Set Cash still
+  sets your story character's wallet. The method is worldsmith's (worldsmithh and its contributors, GPL-3.0-or-later,
+  used as research, no code taken); the 1.0.2.1 addresses were found by woxa99 (pull request #20); the code is
+  Kerosene's own and checks every function's bytes first, like the rest of the wallet.
+- **Translations:** every new 0.10.1 text is in Simplified Chinese too (205 texts, with 23 from 0.10.0 that had none),
+  and in `data/locales/en-US.ini`, the translators' list. Criminal Profile shows Jason's and Lucia's names translated. The
+  new Chinese was written for this release, following xuanwoa's terms; a review by a native speaker is welcome.
+- **Set Wanted Level** says the level you asked for: the game applies it a moment later, so reading it at once said
+  0 (Gamen0ut, #58). Turning Never Wanted off puts the cap back at 5 even after a 6-star chase.
+- **Long program paths:** the layer is read from the program's full path even when it's longer than 260 characters.
+- **`state.ini` knows which run of the game wrote it.** It keeps your hidden story character across a hot reload; now a
+  reference left by an earlier run, which could name another ped now, is never taken for yours (woxa99, #20).
+- **Menu rows that rebuild their own page:** an action or option that does it (most saves and deletes, Show Rejected Models) no longer runs from
+  the row it replaces (woxa99, #20, for actions).
+- **Restore Original Character** while you already are your story character clears what it remembered, and your story
+  character's persistent record is now found through `_GET_PERSCHAR_INDEX_FROM_PED_INDEX` first (woxa99, #20).
+- **Menu rows can have a second action on Right** (woxa99, #20); the footer names it ("Right: Save Here"). Saved NPCs,
+  Saved Character Looks and Character Looks use it.
+
+## 0.10.0-alpha (2026-12-08)
+
+**Addons: other plugins can now add their own pages to Kerosene's menu.** Copy an addon's `.asi` next to `Kerosene.asi`
+and its pages show under **Addons** on the main menu, drawn by Kerosene like its own; making one takes one C header and
+two functions ([docs/ADDONS.md](docs/ADDONS.md), [kerosene.gg/addons](https://kerosene.gg/addons/)). The addon API is by
+[NaVAWU](https://github.com/NaVAWU). Also new: Body Shape for Jason and Lucia, a wardrobe for any ped, Character Looks,
+310 animals you can play as, Simplified Chinese, and the menu in full screen again.
+
+Added
+- **Addons: your own pages in the menu** ([pull request #30](https://github.com/ACDevkit/Kerosene/pull/30), by
+  [NaVAWU](https://github.com/NaVAWU)). An addon is a separate `.asi` that sits next to `Kerosene.asi`; its pages show
+  under **Addons** on the main menu, drawn by Kerosene like its own. Install one by copying it into the mods folder and
+  restarting the game (or pressing Insert). **Addons > Addon Settings** switches each addon on or off (saved), shows
+  its status and last error, rescans, and sets the fault guard and the **Limits** (jobs, rows, pages, events,
+  notifications, log lines, list entries). Every call into an addon is guarded: a crash is caught and logged, and an
+  addon that crashes three times in 30 seconds is switched off until you switch it on again. Addons are native code in
+  the game process: only install ones you trust.
+  For addon makers: one plain C header (`include/kerosene_addon.h`, API 1.1) and two exported functions. An addon can
+  add buttons, switches, numbers, lists, links, live text, headings and text prompts, keep values between sessions,
+  add vehicles, peds, scenarios, locations and themes to Kerosene's lists (from files in
+  `mods\Kerosene\addons\<id>\` or from code), run a function every frame or as a job that may wait, and be told
+  when the menu opens or closes, Kerosene spawns a ped or vehicle, the player's model changes, the player teleports,
+  Turn Everything Off or Reload Data Files is used, or clean mode changes. [docs/ADDONS.md](docs/ADDONS.md) has
+  installing, a first addon in a few minutes, how it works and the reference. Two examples build with a double-click:
+  `examples\example-addon` (one of each row, saved values, events, a car for the spawner, a button that crashes it to
+  try the guard) and `examples\chaos-addon` (a random effect every 30 seconds). Reworked on merge for 0.10.0: addon
+  text is translated like Kerosene's own (Chinese Addons pages, and the NPC Inspector's scenario list finds addon
+  scenarios under Chinese too); number formats may have `%%`; a text prompt more than 64 rows down a page answered as
+  the wrong row; the ped made for your own body on a model change isn't reported as a spawn; an addon without lists of
+  its own no longer reloads every list (restarting the model checks) when it starts or stops; events nobody listens to
+  aren't queued; addons never take the last 8 of the worker's 32 job places; a second copy of a crashed addon is
+  refused; nothing new starts after Unload Kerosene. 153 simulator checks.
+- **Wardrobe > Body Shape: Jason's and Lucia's body, size, face, clothes fit and bounce** (EXP, game build 1.0.2.1
+  only). From the [Modmee Character Editor](https://github.com/Modmee/modmee-character-editor) by
+  [Modmee](https://github.com/Modmee), used with its author's permission and written again as Kerosene's own code inside
+  the menu; Modmee is built on the research of KLVS and Z-ROX, and the body controls' names come from SixNG by
+  holdmysocks (OpenVI by TheoBIET). What's there:
+  - **Body Fat** and **Body Muscle** move every body part at once; six pages (Chest, Belly & Waist, Hips & Butt, Legs,
+    Arms & Shoulders, Back & Neck) fine-tune 36 of the game's own body controls: fat and muscle per part, breast size,
+    height, spacing and roundness, cleavage, hip width and height, butt size, love handles, biceps, triceps and more.
+    Each slider runs left (less) or right (more) from the character's own body.
+  - **Body Size**, 100% (the character's own) up to 125%. Never smaller than their own. **Stand Straight When Taller**
+    (on) lifts the hips and straightens the legs, so a bigger body doesn't walk on bent knees.
+  - **Face Shape**: 30 sliders for the head, jaw and chin, cheeks, eyes (iris and pupil too), ears, teeth and neck,
+    with Random Face and Reset Face. Head and eye growth are capped.
+  - **Clothes Fit**: clothes further from the body or closer at the chest, waist, hips, legs and shoulders, the bust of
+    a bra or top, shoulder width and arm length.
+  - **Bounce**: breast and butt bounce on a spring that follows the body, with softness and settling. Off by default.
+  - **Random Body**, **Reset Body** and **Reset Everything**.
+  Jason and Lucia each keep their own settings, saved in `Kerosene\bodyshape.ini` and put back every time you play
+  them; a model you became in Peds is never changed (adults only, and a model's body isn't the character's). Unload
+  Kerosene puts the character's own body back. Face, fit, bounce and standing use a hook on the game's skeleton-posing
+  routine that a game thread never falls into freed memory from, even after an Insert reload; every game read, write
+  and call is guarded, and a fault switches only that part off. Not to be used together with the Modmee Character
+  Editor itself (both hook the same routine: Kerosene leaves it alone and says so). 19 simulator checks.
+- **Simplified Chinese** ([pull request #15](https://github.com/ACDevkit/Kerosene/pull/15), by [xuanwoa](https://github.com/xuanwoa), with
+  [wangziyi12939](https://github.com/wangziyi12939)'s zh-CN work on that pull request): Menu Settings >
+  Language (saved as `language=zh-CN` in settings.ini; reload Kerosene to apply). Menus, descriptions,
+  notifications, ESP and overlay labels, and names of vehicles, peds, weapons, locations, animations and wardrobe
+  items. Anything without a translation stays in English. Titles that aren't Latin letters are drawn in the normal
+  font (Pricedown has Latin letters only); wide characters are measured as two and Chinese text wraps between
+  characters. Translations live in `Kerosene\locales` (`docs/TRANSLATING.md`, `tools/validate_locales.py`); one whose
+  `%d` / `%s` don't match the English is skipped at load, so a bad entry can't crash the game.
+- **One wardrobe for any ped: NPCs, spawned peds and models you became** ([issue #1](https://github.com/ACDevkit/Kerosene/issues/1),
+  path by [nvianin](https://github.com/nvianin), EXP, build 1.0.2.1). Jason and Lucia keep their wardrobe as it was.
+  Every other ped gets the same page, on its live look: **NPC Inspector > Clothing** (it was N/A) for the selected ped,
+  **Peds > Spawner > Clothing** for the ped you spawned last (a spawned ped also becomes the inspector's selection),
+  and **Wardrobe** itself when you became a model in Peds (it follows you through model changes). On it:
+  - **Wearing Now** lists every piece of clothing on the ped, its own clothes included (named from the catalog, or
+    "jackets piece 0x..."), never its body; select one to take just that piece off.
+  - **Clothing** and **Hair & Body**: the catalog pieces that have a version for that body (asked of the game's key
+    builder once per body type, since most colours carry no gender tag). The game loads it, what it covers comes off
+    first (clothing only over a body; accessories and hair always), it goes on in place, and whatever else is then in the
+    same place comes off: a new hair or brow colour replaces the old one instead of piling up behind it. Colours only
+    show on the catalog's hairstyles; on a ped's own hair Kerosene says to put one on first.
+  - **Take Off Everything** and **Stay Undressed** (for the selected NPC too).
+  - **Put Clothes Back**: the look from before Kerosene's first change to that ped, put back exactly (the game's own
+    pieces too, from their keys).
+  - **Outfits**: five per model, saved as the pieces' keys; wearing one loads all its pieces together.
+  - **Dress Like Me** / **Dress Me Like This Ped**: copy a look between you and the selected ped; a piece with no version
+    for the other body is left out and reported.
+  How: every worn piece's definition holds its item at +0x50 and the game's record of it its 12-byte key; the key for a
+  body (0x01A67930, every LOD), the loader (0x007A0E80, no callback, polled with 0x019E4DD0), the game's script command
+  `_0x33E80177B03DA5B6` to put a piece on, and RemoveMetaPedItem (0x019E50C0) to take one off. The game's async
+  StreamAndEquipItem (0x02F800E0) isn't used: its completion holds on to the ped, the crash nvianin hit. Pages ask the ped's
+  gender once (not once per catalog item), per-ped state is dropped when the ped is gone, nothing runs per frame unless
+  Stay Undressed is on. Every routine checked against 1.0.2.1 and signature-guarded. 31 simulator checks.
+- **Character Looks: any ped in one of its model's own looks** ([pull request #26](https://github.com/ACDevkit/Kerosene/pull/26),
+  by [dschmidt10](https://github.com/dschmidt10), EXP, build 1.0.2.1). A model such as cs_mandy has a list of whole
+  outfits in the game's outfit data (`outfit:<model>#look=N`); the game gives a ped one at random and never picks some
+  of them (Mandy's look 1). **Wardrobe > Character Looks** (when you're a model from Peds), **NPC Inspector > Clothing >
+  Character Looks** and **Peds > Spawner > Clothing > Character Looks** list the ped's model's looks (Look 0, Look 1...)
+  and put the chosen one on where the ped stands, through the game's own dressing; **Next Look** steps through them.
+  The model changer says how many looks a model has when you become one with more than one. Put Clothes Back undoes a
+  look; a look switches Stay Undressed off. When the game dresses the ped again itself (a cutscene, a respawn, a model
+  change) it picks its own look. Lab: `looks [$ped]`, `wearlook N [$ped]`.
+  How (the call order from the Protagonist Swap Mod, [Sweet-Victory](https://github.com/Sweet-Victory/protagonist-swap-mod),
+  each routine read again in the 1.0.2.1 executable): the model's record and number from the game's own lookup
+  (0x000BF810), each look's 12-byte key (0x05B56080; past the last look the game gives its invalid key), the look's
+  files asked for, then DirectEquipItem (0x019E4E60) in its whole-look mode with the stamp of the look's outfit record
+  (0x02778940, +0x3D8). Reworked on merge: any ped, not only you through the game's player pointer (the ped found from
+  its reference like every MetaPed call); the game's model lookup called instead of copied; a model's looks read once;
+  first bytes of all six routines checked, every call guarded, a fault switches it off for the session; it runs as a
+  job, so the menu never waits. With the PR's in-game finding of 2026-12-08: waits in seconds, not frames (the first
+  time a look is used its files come from disk, slower than 30 frames at a high frame rate): dressed as soon as the
+  files are in (polled with 0x019E4DD0), else tried after 0.75 s and every 0.25 s for up to 10 s.
+  **The look's files are asked for with RequestMetaPedAsset (0x007A0E80), the wardrobe's request for one piece, not the
+  PR's LoadLook (0x05BAFA20).** Checked in game under larp: LoadLook faulted on every look whose files weren't already
+  in (only the look Mandy wore and the one a spawned Mandy wore went on; asking again 10 times never helped). It takes
+  the model-streaming lock (0x074FC280 through 0x000FD6E0), which keeps its per-thread state in TLS slot 0 (+0x1438,
+  +0x1440); on a plugin's script thread slot 0 isn't the game's block (14 under larp, 33 under VIctory), so it faults,
+  or writes into another module's TLS where it doesn't. A look's key is a MetaPed asset key like a piece's, and the
+  resident check and the outfit record already find it through that request's asset table (0x00B47170). Asked again
+  every second while the files aren't in, given up after 3 asks the game turns away. **Checked in game** under larp:
+  all nine of Mandy's looks go on, each in about half a second.
+  30 simulator checks for character looks and story models (307 in all): the simulator runs the same waiting and
+  asking loop against a stand-in for the game.
+- **Animals: 310 of them, by class and habitat.** Peds > Ped Spawner > Animals and the model changer's Animals page
+  now open on Mammals (124), Birds (82), Reptiles (32), Fish (54), Amphibians (7) and Crustaceans & Insects (11), then
+  Land (150), Water (86) and Sky (74), and All Animals A to Z; search finds them by name. The list was 94 models under
+  one Animals heading, most shown by their model names; it is now every animal model in the game's name list (the
+  `cra_` / `crb_` / `crc_` / `crf_` / `cri_` / `crm_` / `crr_` and `a_c_` models), each with an English and a Chinese
+  name (Boxer (Male), Bald Eagle, Bull Shark...). A numbered family with a gap gets the missing numbers too; as with
+  every ped, a model the running game rejects is hidden. `tools/gen_animals.py` writes the list. A peds.txt from an
+  older install (one Animals heading) gets the built-in 310 in place of its animals, so an update that keeps the old
+  data folder still shows them (logged); `test_build.cmd` now copies peds.txt too.
+- **Animal Controls** (Peds > Ped Spawner > Animals > Animal Controls; on by default, `animal_controls` in
+  settings.ini). When you become an animal: **R / pad B attacks** the ped in front of you: within reach it bites where
+  it stands, a few metres away it pounces at the ped and bites when it lands (a dog 45 damage, a bear or alligator 90,
+  a small animal 10, and the ped is knocked back), with nobody near it snaps at the air. The game's own attack task
+  only plays the bite and is ended after 0.7 s, or as soon as the animal starts chasing, so it never runs off.
+  **Space / pad A jumps** (an animal with no jump of its own hops); **E / pad X calls** (a dog barks, others growl,
+  hiss or snort at the nearest ped, or cry out with nobody around; the call ends after about a second). **Nothing
+  moves the animal but you:** its own reactions are blocked, and if it moves on the ground with no key or stick held,
+  its tasks are cleared at once. **Birds fly**: Space takes off, then they fly where the camera looks (W / left stick forward,
+  Space and Ctrl or the triggers climb and dive, Shift faster), X / pad B lands. Becoming an animal puts its animal
+  weapon in its paws when the game has one (bear, cougar, alligator, horse, shark, snake, or the generic one), shows
+  the controls, and says when a water animal is on land. Nothing fires while the menu is open. The page also lists
+  what you are and each control as a button. 21 simulator checks.
+
+Fixed
+- **Outfits weren't saved, didn't come back as they were, and only showed for the model you were.** Outfits for any
+  ped were filed under the model's name as the menu shows it, in lower case ("model.cs mandy_1"), and the routine that
+  writes `outfits.ini` drops any key with a space (left from cleaning an 0.4.0 file): every ped in the lists has one,
+  so **no outfit was ever kept**. The shown name also changed with the language. And they were kept per model, so the
+  Outfits page only showed the ones of the model you were. Now there are **ten outfit slots for any model**
+  (`slot.N = cs_mandy|...` in `outfits.ini`), shown on every Outfits page (the Wardrobe as a model, NPC Inspector >
+  Clothing, Peds > Spawner > Clothing): **wearing one of another model applies the whole thing**: you become that
+  model in that outfit, and an NPC is swapped for a ped of that model where it stands (the inspector selects the new
+  one; Jason, Lucia and bodyguards are never swapped). Save Current As... saves into any slot, Delete an Outfit...
+  empties one. Jason's and Lucia's Wardrobe > Outfits list the slots too, by model name right under their own five
+  outfits ("Cs Mandy: Outfit 1": you become that model; saving their own is under Save Current As...), and the Wardrobe as
+  a model lists your story character's own outfits (back to them in it). An outfit filed per model by an earlier
+  0.10.0 build moves into a free slot the first time an Outfits page opens. Wearing one was a strip and a redress, so it wasn't 1:1: hair piled up (an
+  outfit's hairstyle went on next to the one worn), a ped with no body under its clothes kept its clothes under the
+  outfit's, and every piece was taken off and loaded again. Now it's a difference: what the outfit doesn't have comes
+  off, what it has and the ped lacks goes on, the rest stays (covering clothes on a ped with no body under them, and
+  hair, only come off where a piece of the outfit takes their place; a hairstyle is never just taken off, as the ped's
+  own hair may not come back). A story model's own clothes have no key, so its outfit is saved as **its look plus what
+  was put on it and taken off it** (`look:N`, the pieces' keys, `-ITEM`): Vicki in look 1 with a hat comes back as look
+  1 with the hat. One whose look Kerosene hasn't seen yet isn't saved (it says to put the look on in Character Looks
+  first) instead of saving an outfit that can't come back. A piece that can't be saved at all is kept if the ped still
+  wears it. Dress Like Me and Dress Me Like This Ped use the same (with the look when both are the same model).
+  **Jason's and Lucia's outfits** lost every piece worn on the live look (one the game wouldn't add to the wardrobe):
+  they're saved now (`live:ITEM`) and put back on the live look; a piece the wardrobe no longer holds is added again,
+  or worn on the live look, instead of being skipped. 14 simulator checks (321 in all).
+- **Story models like Mandy didn't undress, and Wearing Now listed their body** (found with Character Looks, in game
+  under larp). Take Off Everything and Stay Undressed only took Mandy's accessories off ("no body under its clothes"):
+  her body isn't the basetops / basebottoms layers of Jason, Lucia and the ambient peds but **bodyuppers /
+  bodylowers** (3817131D / 44925BFD; with skintone, brows, lashes, their colours, haircolor and three makeup layers:
+  names found by hashing candidates, they're in no category table). Those now count as the body: her clothes come
+  off, the body stays. Wearing Now listed her body parts, so selecting one left a hole where it was: Wearing Now (and
+  Put Clothes Back, Outfits, Dress Like Me) now only take clothing, accessories, hair and beards, catalog pieces and
+  pieces Kerosene put on, never a piece in a category Kerosene can't name. Put Clothes Back on a story model: the game
+  keeps no key for its own pieces (Mandy's 34: none), so they can't go back one by one; every look Kerosene puts on is
+  remembered by its pieces, and when the look the ped wore before Kerosene's first change is one of them, Put Clothes
+  Back puts that look on. When it isn't known yet, nothing is taken off and it says to pick the look in Character Looks.
+- **As an animal you could only walk and run.** The game gives a player animal its movement and nothing else, so
+  attack, jump and call did nothing. Animal Controls (above) add them; every attack, call and correction is logged
+  (`animal:` lines in ViceHook.log).
+- **The Wardrobe only listed owned items, and unowned ones wouldn't go on.** Its Wardrobe Items Only switch started on,
+  so each category showed what the character owned; it now starts off. And for most unowned pieces the game reports the
+  give done but never adds the piece ("the game wouldn't add ..."): Jason and Lucia now wear such a piece anyway, on
+  their live look the way any ped does (it shows as Wearing, and in Wearing Now, where it comes off again). It isn't in
+  the wardrobe, so a wardrobe change, a safe house or a respawn dresses them without it.
+  Checked against the game: catalog_sp holds 4,859 clothing and 1,452 cosmetic items, the 6,311 the Wardrobe lists; its
+  other item classes are vehicle and weapon mods, documents, collectibles and consumables.
+- **Run Speed barely did anything: now up to 5x.** The push behind it was capped at 1.5, so even the top of the
+  1.5x slider only took a sprint from 7 to about 8.4 m/s. Run Speed now goes 1x-5x (steps of 0.25) and a controller
+  finds the push that holds the speed you pick: 2x sprints at about 14 m/s, 5x at about 35 m/s, walking and running
+  scale the same way. It pushes the way you actually move (strafing while aiming too), only on foot and on the ground,
+  and not while you're blocked by a wall or a car. There's no push in the air, and a push that slips through on the
+  frame you leave the ground is taken back, so a jump keeps your run speed but can't fling you.
+- **The menu didn't show in full screen** ([issue #14](https://github.com/ACDevkit/Kerosene/issues/14), reported by
+  many on larp, LarpCity and larp-amd; Alt+Enter didn't help). The cause was in ViceHook, which draws the menu, the
+  console and the notifications in its own see-through window over the game: it picked the game's window once, about
+  9 s after start (the biggest window of the game), and hid the overlay whenever that exact window wasn't the one in
+  front, so in larp's full screen it could stay hidden for good. The 0.9.2 note blamed exclusive full screen: larp's
+  full screen is a borderless window, so that wasn't it. The ViceHook in both zips (larp-support build, still reports
+  0.3.2) now covers whichever of the game's windows is in front, decided every time; works in physical pixels
+  (per-monitor DPI), so it lines up on a second monitor or another scaling; stays above the game; and makes its window
+  again if drawing fails. ViceHook.log says where it went and, when a menu is drawn but can't be seen, why
+  (`overlay: ready`, `overlay: covering window ...`, `overlay: a menu is drawn but not shown: ...`). An empty
+  `overlay-legacy-dpi.txt` beside ViceHook.dll turns the DPI change off. **Checked in game** by two players in full screen
+  (LarpCity 1.2.5 rc1 at 2560x1440, larp-amd at 1920x1200). Kerosene's own full-screen log line now points at this.
+- **Police Stockade and Police Tempesta spawned as wheels and lights only** (reported 2026-12-07). In GTA VI the body
+  is a part too (the plain Stockade's D4F4F125, the Tempesta's 5CB36189), and applying a preset takes off every part
+  it doesn't list (the game's routine 0x03815BE0). Their police presets (Stockade 0x526BC3A0 and 0x6459677B on kit
+  0x9E5792E8, Tempesta 0x691E2C3B on kit 0xBADBDC96) don't list it, and their kits don't even have it, so the shell
+  went. Now the body is put back right after the preset, with the game's own add-part routine (0x03D1E560: no kit
+  check, unlike the fit native; first bytes checked, guarded, 1.0.2.1 only; `vmods::addPart`). Only the parts the
+  plain kit has and the police kit lacks go back (from each kit's item list in vehicleinfo.zmt): putting back
+  everything the preset took off brought the plain livery back too. Next / Previous Preset does the same on those
+  kits, and lab `vkeep HASH` applies a preset that way. Applying a preset again, a later SET_VEHICLE_FIXED,
+  REQUEST_VEHICLE_HIGH_DETAIL_MODEL or SET_ENTITY_VISIBLE, the preset on the frame the car exists, and the fit native
+  changed nothing (in game, 2026-12-07; `research/vehicles/NOTES.md`). **Checked in game**: both spawn with a body.
+- **They weren't police cars anyway**: the game files give the Stockade's police preset only a roof light bar and
+  the shared police items, and the Tempesta's only black paint and rims; in game the first is the Gruppe Sechs van
+  and the second a plain black Tempesta (no lights, no siren). So they're renamed and moved: **Gruppe Sechs
+  Stockade** (Emergency & Military) and **Tempesta (Black)** (Super, next to Tempesta (Wrapped)). Police & Service
+  has 20 versions.
+- **The tracker fix could put a plain Stockade on that preset.** Its tracker-free fallback listed the harpoon preset
+  0x6459677B (same kit); it now never picks one of these presets for a plain car (`vpresets::bodyless`).
+- The 0.9.2 attempt at the missing body (making the car visible after the kit change, after a 10-frame wait) is gone:
+  it changed nothing, and versions spawn that much faster. Simulator: 2 new checks (207).
+- **No Ragdoll didn't hold against explosions** ([pull request #16](https://github.com/ACDevkit/Kerosene/pull/16), by [lemonteaau](https://github.com/lemonteaau)): with God Mode and
+  No Ragdoll on, tank shells and RPGs at six stars still knocked you down, then the slow get-up. No Ragdoll is now
+  held every frame (it was every 500 ms), and besides `SET_PED_CAN_RAGDOLL` it blocks the player's bumps
+  (`SET_PED_CAN_RAGDOLL_FROM_PLAYER_IMPACT`) and every cause the ragdoll blocking flags name, `0x3EFFF` (all but
+  dead peds; bodyguards already use the same native). Switching it off undoes all three. With falling blocked, the
+  game's high-fall task never ended (it ends in a ragdoll) and you stayed flailing on the ground, so a landing from
+  3.5 m or more, or a stop in the air on a ledge, now stands you up at once (`CLEAR_PED_TASKS_IMMEDIATELY`).
+  **Checked in game** by lemonteaau under larp: 30 min of six-star fighting, 40 bursts of explosions within 20 m,
+  never a ragdoll or a get-up; 30 m and 45 m drops. Added on merge: never during a teleport or across a jump of more
+  than 15 m in a frame (a teleport, not a fall), and a character switch gives the ped left behind its ragdoll back.
+  While it's on, missions can't knock you down either, and a mission's scripted drop is stood up too (1.0.2.1 has no
+  cutscene native to tell). Simulator: 11 new checks (218); the whole suite and every teleport also pass with No
+  Ragdoll on from the start.
+
+Changed
+- **Menu Settings > About credits the contributors:** nvianin (the wardrobe for any ped, issue #1), dschmidt10
+  (Character Looks, pull request #26), lemonteaau (No Ragdoll, pull request #16), arcalone (Take Off Everything,
+  issue #13) and NaVAWU (Addons, pull request #30), beside xuanwoa's translation; and Modmee, KLVS and Z-ROX, and
+  SixNG by holdmysocks for Body Shape.
+- **A tidier Player page.** Rows now run in the order players reach for them: God Mode, Heal & Restore Vitals, Never Wanted and
+  the wanted level rows, then Noclip, Unlimited Stamina, No Ragdoll and Run Speed, then Invisible, Police Ignore You,
+  Everyone Ignores You, Freeze Player, First Person and Bring Other Protagonist. The eight cash and bank rows (Cash, Cash
+  Amount, Add / Set Cash, BuckMe, BuckMe Amount, Add / Set BuckMe) moved to their own page, Player > Cash & Bank. Nothing
+  was removed or renamed, and your saved settings are unchanged.
+- **Peds no longer has its own Wardrobe row.** "Wardrobe (Jason & Lucia)" on the Peds page opened the same Wardrobe as
+  the main menu, which now covers any ped you control (Jason, Lucia or a model you became), so the second way in is
+  gone. Peds > Spawner > Clothing dresses the ped you spawned.
+- **Main menu: Addons** sits between Mission and Menu Settings (see Added).
+- `tests/sim/run_sim.sh` copies the data folder's subfolders (locales, pricedown, themes) again; without them it
+  stopped before the first check.
+
 ## 0.9.2-alpha (2026-12-07)
 
 Fixed
@@ -161,7 +729,7 @@ Added
   - asks before replacing a `bin\xinput1_4.dll` that isn't ViceHook's loader (another mod's);
   - won't run while the game does, checks every copied file against the zip, and needs no admin rights or internet.
   It's a plain batch file you can read in Notepad, and the manual steps in INSTALL.txt still work.
-- **Police & Service** (Vehicle Spawner): 22 versions, read from the game files. Police: APC, Bison 1800, Blast,
+- **Police & Service versions** (Vehicle Spawner): 22 versions, read from the game files. Police: APC, Bison 1800, Blast,
   Brigade, Buffalo, Buffalo Classic, Buzzard (helicopter), Coquette, Gauntlet, Granger, Landstalker, Lowline,
   Lurepredator (boat), Montagne, Riot, Stanier, Stockade and Tempesta; Coast Guard Granger 3600LX; Military Patriot;
   Taxi Minivan and Stanier. Each is the model with one of its own police (taxi...) presets applied; spawn it again
@@ -172,7 +740,7 @@ Added
   preset and gave plain cars for half the rows; those rows are fixed, and the Aleutian, Bison 900, Burrito, Sovereign
   107, Scorcher, Verus, Vivanite, Allander and Shifter rows are gone (the game files have no police, taxi or news
   preset for them: the Shifter's "news" look was a plain zoo-branded van).
-- **Coquette (Wrapped)** and **Tempesta (Wrapped)** (Super): the two wrapped looks the first Police Coquette and Police
+- **Wrapped Coquette and Tempesta** (Super): **Coquette (Wrapped)** and **Tempesta (Wrapped)**, the two wrapped looks the first Police Coquette and Police
   Tempesta rows gave, kept as their own rows.
 - **Weather: every weather type of the game** (Time & Weather): the main list has the 33 weathers you see in the
   world (High Pressure, Clear, Sunny, Scattered Clouds through Haze, Mist, Fog and Sea Fog, Drizzle, Showers, Rain and
@@ -180,13 +748,13 @@ Added
   rest: classic, winter, spring, summer, autumn and mission weathers (all 165 the game can set, read from its
   weather.xml; Hail is left out: the game maps it to a weather it never loads).
   New: **Wind** (Calm to Gale), **Lightning Strike** and **Current Weather** (what the game shows now).
-- **Snow** (Time & Weather, EXP): Flurries to Blizzard, and **Snow Day**. GTA VI has no falling snow of its own: every
+- **Snow and Snow Day** (Time & Weather, EXP): Flurries to Blizzard, and **Snow Day**. GTA VI has no falling snow of its own: every
   falling drop comes from the weather's rain module, and the only other look those drops have is hail. So Snow is the
   game's hail effect (white flakes falling) on a drizzle, rain or heavy-rain sky, plus the game's snow level, which no
   weather or native sets (Kerosene writes it, only on 1.0.2.1 and after checking the game code that reads it): snow on
   cars and specks on the grass. Thick snow on the roads isn't in this build's data. Off goes back to the weather
   before. Experimental: we'll keep working on it.
-- **Next / Previous Preset** (Vehicle Options): the game's presets for the car you're in, in turn: paint and trim on a
+- **Vehicle Options > Next / Previous Preset**: the game's presets for the car you're in, in turn: paint and trim on a
   plain car (a Lowline has 4), department and livery on a police car.
 
 Changed
@@ -487,7 +1055,7 @@ Added
 - **Cash display (read only, EXP).** Player > Cash shows your story character's wallet, the cash on the HUD, read
   from the game's inventory twice a second ("n/a" while it can't be read). Read only: nothing a plugin can call
   writes the wallet (see Unlimited cash below). Needs Experimental Options on.
-- Menu Settings > Hotkeys now lists four hotkeys (Menu, Clean Recording Mode, Ghost Observer, Noclip). The new one
+- **A Noclip hotkey.** Menu Settings > Hotkeys now lists four hotkeys (Menu, Clean Recording Mode, Ghost Observer, Noclip). The new one
   defaults to F11 under both VIctory and darner (`noclip_key` in `settings.ini`); Turn Everything Off and Unload
   also switch noclip off. Reload Themes sits under Accent Color.
 - Lab (developers only): `native ID veh` pushes your vehicle as the first argument, like `me` does for your ped.
@@ -596,7 +1164,7 @@ Changed
   Numbers that belong to one game build (combat settings, health rules) live in a per-build table that is picked
   when the game starts. A game update means a new table; a new hook means rewriting one file. Bodyguards is the
   first feature on it, and plays exactly as in 0.6.6. The rest move over one at a time (`src/ENGINE.md`).
-- `bg state` now shows the game build and whether Kerosene has a table for it.
+- **The game build in `bg state`:** it shows the build and whether Kerosene has a table for it.
 
 ## 0.6.6-alpha (2026-12-03)
 
@@ -794,7 +1362,7 @@ Fixed
 - **NPC scan.** GET_PED_NEARBY_PEDS / _VEHICLES write a pointer to the game's own array (references from
   qword 5, count at qword 2); the scan now reads it (was: ring sampling, at most 9 peds).
 - **Clone and outfit swap** work (they used the broken ViceHook spawn).
-- Outfit cycling also walks the character family (a_m_m_aa_bigshot_*) when there are no numbered siblings.
+- **Outfit cycling for character families:** it also walks the family (a_m_m_aa_bigshot_*) when there are no numbered siblings.
 
 Changed
 - EXP badges removed from what the game confirmed: vehicle delete / despawn previous, NPC scan, delete,
@@ -804,11 +1372,11 @@ Changed
 ## 0.2.1-alpha (2026-12-02)
 
 Fixed
-- Vehicle spawning: the model is now requested and loaded (up to 5 s) before spawnVehicle, as ViceHook's own
+- **Vehicle spawning loads the model first:** the model is now requested and loaded (up to 5 s) before spawnVehicle, as ViceHook's own
   spawn test does; the SDK call doesn't stream the model itself. Spawns 5 m ahead (never inside the player),
   retries once, and logs every step ("spawn ..." and ViceHook's "spawnVehicle: ..." lines in ViceHook.log).
-- A failed IS_MODEL_A_VEHICLE no longer blocks the attempt when the model is otherwise valid.
-- NPC clone / outfit swap load the ped model before spawnPed.
+- **A failed model check no longer blocks a spawn:** IS_MODEL_A_VEHICLE failing doesn't stop the attempt when the model is otherwise valid.
+- **NPC clone and outfit swap load the ped model** before spawnPed.
 
 Added
 - Spawn by Model Name keeps exactly what you typed and accepts 64-bit keys (0x...).
@@ -840,7 +1408,7 @@ Added
   fallback), flight speed, FOV, move player to camera.
 - Bookmarks: named X/Y/Z spots in `bookmarks.txt`, rename, overwrite, delete, waypoint, go to coordinates.
 - Mission: force mission fail (two presses).
-- Clean recording mode (F8), experimental-feature lock, persistent settings, diagnostics page, version in
+- **Clean recording mode and more:** clean recording mode (F8), experimental-feature lock, persistent settings, diagnostics page, version in
   the header, background job fiber (menu keeps drawing while a spawn waits).
 - `tools/extract_models.py`: rebuild the model lists with exact categories from your own .rpf files.
 - `tests/sim`: runs the plugin source against a simulated game (72 checks).

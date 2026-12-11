@@ -235,7 +235,7 @@ void tick(double now, float dt) {
         if (v.valid()) grab(v, me);
         else grab(me, Ped{});
     }
-    blockGameInput(VH_BLOCK_KEYBOARD | (ui::isOpen() ? VH_BLOCK_PAD_NAV : 0));  // WASD must not walk or drive
+    pads::block(VH_BLOCK_KEYBOARD | (ui::isOpen() ? VH_BLOCK_PAD_NAV : 0));  // WASD must not walk or drive
     fly(now, dt);
 }
 

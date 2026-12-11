@@ -11,6 +11,7 @@ Super|vitello
 Super|zorrusso
 Super|coquette4|0x96F79E5E3405B7E9|name=Coquette (Wrapped);presets=0x5D4BA9DE,0x2ADF61F5
 Super|tempesta|0xC5DFEB180225A12A|name=Tempesta (Wrapped);presets=0x015C91B5,0x62E1CF09
+Super|tempesta|0xC5DFEB180225A12A|name=Tempesta (Black);presets=0x691E2C3B
 Sports|banshee
 Sports|carbonizzare
 Sports|comet7
@@ -195,6 +196,7 @@ Emergency & Military|rhino
 Emergency & Military|ridgway
 Emergency & Military|riot
 Emergency & Military|stockade
+Emergency & Military|stockade|0xBD6121AD56729DC4|name=Gruppe Sechs Stockade;presets=0x526BC3A0
 Emergency & Military|valkyrie
 Helicopters|buzzard
 Helicopters|maverick
@@ -353,8 +355,7 @@ Police & Service|lurepredator|0x4788466D317AC90C|name=Police Lurepredator (boat)
 Police & Service|montagne|0xAB8A9425D879B1C4|name=Police Montagne;presets=0xB6213FB3
 Police & Service|riot|0x0BB9FDEFC4BDE3DB|name=Police Riot;presets=0x0948AC66,0x178648E1,0x07EC61DC
 Police & Service|stanierg2|0xBF0A70C52349C98F|name=Police Stanier;presets=0x8BDE041C,0x2CA274DE,0x7F8AE636,0xD75192A7
-Police & Service|stockade|0xBD6121AD56729DC4|name=Police Stockade;presets=0x526BC3A0
-Police & Service|tempesta|0xC5DFEB180225A12A|name=Police Tempesta;presets=0x691E2C3B
+Police & Service|tempesta|0xC5DFEB180225A12A|name=Valiant Tempesta (Police);presets=0xAA5C6802
 Police & Service|granger3600lx|0xEAA63C6E490A96D5|name=Coast Guard Granger 3600LX;presets=0x09BB8533
 Police & Service|patriot3|0x4F973E5E23201EB3|name=Military Patriot;presets=0x17F1455E,0x72D8A125,0x97AB04DB,0x177A4C8A
 Police & Service|minivan|0xAFB9906D03F76A66|name=Taxi Minivan;presets=0x1E3584FF

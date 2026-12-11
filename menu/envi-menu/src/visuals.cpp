@@ -22,6 +22,9 @@
 // entity goes. They are game objects, so Hide From Capture can't hide them; Clean Recording Mode removes them.
 //
 // Settings: settings.ini, keys vis_*.
+//
+// Translations (0.10.0): ESP, waypoint and info panel labels in the selected language, by xuanwoa (github.com/xuanwoa,
+// pull request #15).
 #include "core.h"
 #include "engine.h"
 
@@ -229,11 +232,11 @@ void save() {
     ini.load(iniPath());  // keep everything else in settings.ini
     for (const BoolKey& b : boolKeys()) ini.seti(b.key, *b.v ? 1 : 0);
     for (const IntKey& i : intKeys()) ini.seti(i.key, *i.v);
-    ini.save(iniPath(), "Kerosene settings");
+    ini.save(iniPath(), "# Kerosene settings (written by the menu; safe to edit while the game is closed)\n");
 }
 
 // ---- scan (4 times a second) ------------------------------------------------------------------
-struct PedEntry { Handle h; int cat = OTHER; bool hostile = false, dead = false, inVeh = false; std::string name; float d = 0; };
+struct PedEntry { Handle h; int cat = OTHER; bool hostile = false, dead = false, inVeh = false, shooting = false; std::string name; float d = 0; };
 struct VehEntry { Handle h; int cat = CARS; std::string name; float d = 0; };
 std::vector<PedEntry> g_peds;
 std::vector<PedEntry> g_mmPeds;  // the minimap's own list: its filters, not the ESP's (dead, in vehicles, hostile only)
@@ -255,7 +258,7 @@ std::pair<int, std::string> pedInfo(uint64_t key, const Handle& sample) {
         else if (c == "Ambient Female" || c == "Ambient Male" || c == "Service & Workers") cat = CIVIL;
         else if (c == "Animals") cat = ANIMAL;
         else if (c == "Story Characters" || c == "Player & Protagonists") cat = STORY;
-        name = models::prettyName(m->name);
+        name = i18n::name("ped", m->name, models::prettyName(m->name));
     }
     if (cat != ANIMAL && !engine::ped::isHuman(sample)) cat = ANIMAL;
     return g_pedInfo[key] = {cat, name};
@@ -273,7 +276,7 @@ std::pair<int, std::string> vehInfo(uint64_t key) {
         else if (c == "Boats") cat = BOATS;
         else if (c == "Emergency & Military") cat = EMERGENCY;
         else if (c == "Trailers & Trains") cat = TRAILERS;
-        name = models::prettyName(m->name);
+        name = i18n::name("vehicle", m->name, models::prettyName(m->name));
     }
     return g_vehInfo[key] = {cat, name};
 }
@@ -398,6 +401,14 @@ void scan() {
     auto nearer = [](const PedEntry& a, const PedEntry& b) { return a.d < b.d; };
     std::sort(g_peds.begin(), g_peds.end(), nearer);
     std::sort(g_mmPeds.begin(), g_mmPeds.end(), nearer);
+    // Bodyguards' auto-attack and pursuit also use "firing" as a reason to engage. Read it once per ped per scan,
+    // for every ped in the ESP range, using the same engine helper the shooting tag would use. No new native.
+    if (S.ped) {
+        for (PedEntry& e : g_peds) {
+            if (e.dead || e.d > float(S.pedDist)) continue;
+            e.shooting = engine::ped::isShooting(e.h);
+        }
+    }
     for (const Handle& v : g_knownVehs) {
         VehEntry e;
         e.h = v;
@@ -538,7 +549,10 @@ void drawPeds(Vec3 me) {
         // One label line (text is the overlay's costliest item): "Police  34 m", the model name on a second line.
         const float line = textSize() * 1.15f;
         std::string top;
-        if (S.pedType) top = e.hostile ? std::string(kPedCatNames[e.cat]) + " (hostile)" : kPedCatNames[e.cat];
+        if (S.pedType) {
+            const std::string kind = i18n::tr(kPedCatNames[e.cat]);
+            top = e.hostile ? kind + " (hostile)" : kind;
+        }
         if (S.pedDistance) top += (top.empty() ? "" : "  ") + metres(d);
         float ty = y - line * 0.6f;
         if (!top.empty()) { label(top, x + w * 0.5f, ty, c, a); ty -= line; }
@@ -598,10 +612,11 @@ void drawWaypoint(Vec3 me) {
             const float half = ui::PX(float(8 - std::abs(r)));
             ui::rect(sx - half, sy + ui::PY(float(r)), half * 2.f, ui::PY(1), alpha(r == -7 || r == 7 ? 0x000000FF : c, a));
         }
-        label("Waypoint", sx, sy - ui::PY(16), c, a);
+        const std::string waypoint = i18n::tr("Waypoint");
+        label(waypoint, sx, sy - ui::PY(16), c, a);
         if (S.wpDistance) label(metres(d), sx, sy + ui::PY(18), c, a);
     } else if (S.wpArrow) {
-        edgeArrow(w, c, a, S.wpDistance ? "Waypoint " + metres(d) : "Waypoint");
+        edgeArrow(w, c, a, S.wpDistance ? i18n::tr("Waypoint") + " " + metres(d) : i18n::tr("Waypoint"));
     }
 }
 
@@ -988,20 +1003,20 @@ void drawInfo(Vec3 me, const Handle& player) {
     if (S.infoCoords) lines.push_back(util::fmt("X %.1f  Y %.1f  Z %.1f", me.x, me.y, me.z));
     if (S.infoHeading) {
         const float deg = std::fmod(ent::heading(player) * 57.29578f + 360.f, 360.f);
-        lines.push_back(util::fmt("Heading %.0f° %s", deg, compass(deg)));
+        lines.push_back(util::fmt("%s %.0f° %s", i18n::tr("Heading").c_str(), deg, compass(deg)));
     }
     if (S.infoSpeed) {
         const Handle v = engine::world::playerVehicle();
         const float mps = ent::speed(v.valid() ? v : player);
-        lines.push_back(util::fmt("Speed %.0f %s", mps * (S.infoUnits == 0 ? 2.2369363f : 3.6f), kUnitNames[S.infoUnits]));
+        lines.push_back(util::fmt("%s %.0f %s", i18n::tr("Speed").c_str(), mps * (S.infoUnits == 0 ? 2.2369363f : 3.6f), kUnitNames[S.infoUnits]));
     }
     if (S.infoTime) {
         int hh = 0, mm = 0;
         engine::world::clock(&hh, &mm);
-        lines.push_back(util::fmt("Time %02d:%02d", hh, mm));
+        lines.push_back(util::fmt("%s %02d:%02d", i18n::tr("Time").c_str(), hh, mm));
     }
-    if (S.infoFps) lines.push_back(util::fmt("FPS %.0f", g_fps));
-    if (S.infoWanted) lines.push_back(util::fmt("Wanted %d", engine::world::wantedLevel()));
+    if (S.infoFps) lines.push_back(util::fmt("%s %.0f", i18n::tr("FPS").c_str(), g_fps));
+    if (S.infoWanted) lines.push_back(util::fmt("%s %d", i18n::tr("Wanted").c_str(), engine::world::wantedLevel()));
     if (S.infoCounts) {
         int p = 0, v = 0;
         for (const PedEntry& e : g_peds) p += e.d <= float(S.pedDist);
@@ -1345,5 +1360,20 @@ int buildMenu() {
         });
     return id;
 }
+
+// Bodyguards reads the same snapshot the ESP draws: nearest first, already filtered by the category, dead and
+// hostile-only settings, capped, and re-checked against vis_ped_dist because scan() widens its radius for counts.
+void forPeds(std::function<void(const PedFlags&)> cb) {
+    if (!cb || !S.ped) return;
+    int n = 0;
+    for (const PedEntry& e : g_peds) {
+        if (e.d > float(S.pedDist)) continue;
+        PedFlags p{e.h, e.d, e.hostile, e.shooting, e.dead, e.inVeh, e.cat};
+        cb(p);
+        if (++n >= 64) break;
+    }
+}
+bool pedEspOn() { return S.ped; }
+int pedEspRange() { return S.pedDist; }
 
 }  // namespace visuals

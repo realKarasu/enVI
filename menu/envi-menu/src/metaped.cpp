@@ -19,17 +19,47 @@
 //               component's definition, definition +0x54 its category hash.
 // Category hashes are joaat of their names; the names come from the game's settings.zmt category table (241
 // categories, 211 named by matching hashes; research\wardrobe\NOTES.md). The body is two layers, basetops and
-// basebottoms: never removed, and a ped without both (some models wear their skin in their clothes) only loses its
-// accessories. Underwear and swimwear come off too; hair, face, eyes, teeth, nails and every category not listed here stay.
+// basebottoms (a story model's bodyuppers and bodylowers, 0.10.0): never removed, and a ped without both (some models
+// wear their skin in their clothes) only loses its accessories. Underwear and swimwear come off too; hair, face, eyes, teeth, nails and every category not listed here stay.
 // Same build only (PE timestamp and image size), every routine's first bytes checked, every call and read under SEH.
+//
+// 0.10.0: one piece onto any ped (NPCs, peds you spawned or became; GitHub issue #1). nvianin's path from issue #1
+// (github.com/nvianin, tested by them under larp),
+// checked against the 1.0.2.1 executable, where the game's own StreamAndEquipItem (0x02F800E0) does the same steps:
+//   0x01A67930  BuildItemKey(u8 key[12], u32 item, u32 gender, u32 pack): pack 0 is the item's default pack
+//               (0x44E21C90). gender: the model's +0x264 field is neither 0 nor 0xF6A70676 (0x04EAD9E0, xor 1, as
+//               0x02F800E0 works it out). Then key[10] = 0x0F, every LOD, as 0x02F800E0 sets it.
+//   0x019E4DD0  IsMetaPedAssetResident(const key*) -> bool
+//   0x007A0E80  RequestMetaPedAsset(key* out, const key*, u32 0, const float pos[4] (16-byte aligned), Delegate*,
+//               Delegate*), both delegates empty: 0x02F800E0's own fire-and-forget request. out is the key when the
+//               game took the request, its invalid key when not.
+//   then the game's script command _0x33E80177B03DA5B6 (Ped, key bytes 0-7, key bytes 8-11, TRUE): it finds the ped
+//   again from its reference, checks the key (0x00369730), puts the loaded piece on with DirectEquipItem (0x019E4E60,
+//   mode 1, empty delegates, as 0x02F800E0 once the piece is loaded) and records it in the ped's look.
+//   _0xD91AA37E72B91618 (Ped, item) is the script command that takes an item off (0x019E50C0, by the item's hash).
+// Not used: 0x02F800E0 itself. When the piece isn't loaded yet it queues its own completion, which holds on to the
+// ped; nvianin hit a crash (0x04FAF65F) when that ped was streamed out first. Here nothing is left waiting inside
+// the game: Kerosene waits, then equips through the script command, which finds the ped again or does nothing.
+//
+// What a ped wears, piece by piece (0.10.0): each component's definition holds its item hash at +0x50 (category +0x54);
+// the game's own RemoveMetaPedItem (0x019E50C0 (ecs handle, item, 0) -> 0x039989B0 -> 0x027A9BC0) finds pieces by it.
+// Next to the definition (entry +8) is the record the game copies out when a piece is removed, which holds the
+// piece's 12-byte key; Kerosene only takes a key from it after checking it (the piece's item at +0, 0xFF at +11), so
+// an outfit can be saved and put back exactly, NPC pieces from the game's own packs included. Key byte 8 is
+// (gender << 4) | 1 (0x01A67930), byte 9 gets 0x04 from 0x007A0E70, byte 10 the LOD mask.
 #include "kerosene.h"
 
 #include <algorithm>
 #include <cstring>
+#include <map>
+#include <set>
 
 namespace metaped {
 namespace {
 struct Named { uint32_t hash; const char* name; };
+// The game's script commands for one piece (0.10.0): _0x33E80177B03DA5B6 (Ped, key lo, key hi, BOOL) -> BOOL puts a loaded
+// piece on; _0xD91AA37E72B91618 (Ped, item) takes an item off.
+constexpr uint64_t kWearNative = 0x33E80177B03DA5B6ull, kTakeOffNative = 0xD91AA37E72B91618ull;
 // Clothing that covers the body: only taken off a ped that has both base layers under it.
 const Named kCovering[] = {
     // underwear and swimwear (0.9.2: off too, as before; the two body layers stay)
@@ -84,11 +114,36 @@ const Named kAccessories[] = {
     {0x6D7004FEu, "altlights"}, {0x3E433B5Fu, "proxylights"}, {0xEF9F3DC2u, "wings"}, {0x46B0D46Fu, "altwings"},
     {0x25EDE02Au, "proxywings"}, {0xBF718B3Au, "wraps"}, {0xD2F55047u, "altwraps"}, {0x398A31B5u, "proxywraps"},
 };
-constexpr uint32_t kBaseTops = 0x34596CE1u, kBaseBottoms = 0x4E347DC1u;  // joaat("basetops"), joaat("basebottoms")
-const Named kKept[] = {  // named for the log and lab mped; never removed
-    {kBaseTops, "basetops"}, {kBaseBottoms, "basebottoms"}, {0xAC82AD6Bu, "fullbody"}, {0x378AD10Cu, "heads"},
-    {0xEA24B45Eu, "eyes"}, {0x96EDAE5Cu, "teeth"}, {0xDE72533Bu, "eyelashes"}, {0x864B03AEu, "hair"},
-    {0x44D2709Fu, "beard"},
+// The body: two layers under the clothes. Jason, Lucia and the ambient peds have basetops / basebottoms; the story and
+// cutscene models (cs_mandy...) have bodyuppers / bodylowers instead (0.10.0: in game, 2026-12-08, Take Off Everything
+// left Mandy dressed as "no body under its clothes"; her categories are in no category table, the names were found by
+// hashing candidates).
+constexpr uint32_t kBaseTops = 0x34596CE1u, kBaseBottoms = 0x4E347DC1u;        // joaat("basetops"), joaat("basebottoms")
+constexpr uint32_t kBodyUppers = 0x3817131Du, kBodyLowers = 0x44925BFDu;       // joaat("bodyuppers"), joaat("bodylowers")
+// The person: never listed in Wearing Now, never taken off, never counted as clothes. Taking one off a ped leaves a hole
+// where that part of the body was (in game, 2026-12-08: Mandy's skin parts were listed and came off).
+const Named kBody[] = {
+    {kBaseTops, "basetops"}, {kBaseBottoms, "basebottoms"}, {0xB094E700u, "altbasetops"}, {0x6EDE472Eu, "altbasebottoms"},
+    {0x05DCC7A8u, "proxybasetops"}, {0x121D2B2Bu, "proxybasebottoms"},
+    {kBodyUppers, "bodyuppers"}, {kBodyLowers, "bodylowers"}, {0xCFDFF07Du, "altbodyuppers"}, {0x4B894C48u, "altbodylowers"},
+    {0x71D870ADu, "proxybodyuppers"}, {0xA684DF51u, "proxybodylowers"},
+    {0xAC82AD6Bu, "fullbody"}, {0x20AAFA4Du, "altfullbody"}, {0x5E03C64Bu, "proxyfullbody"},
+    {0x378AD10Cu, "heads"}, {0xC43CD230u, "altheads"}, {0x61326BC9u, "proxyheads"},
+    {0xEA24B45Eu, "eyes"}, {0x87BBF6B1u, "alteyes"}, {0x53A7715Fu, "proxyeyes"},
+    {0x96EDAE5Cu, "teeth"}, {0x5CA211D2u, "altteeth"}, {0xC348277Eu, "proxyteeth"},
+    {0xDE72533Bu, "eyelashes"}, {0x9FA9B61Du, "alteyelashes"}, {0xDD786BF7u, "proxyeyelashes"},
+    {0xF87BA513u, "eyecaps"}, {0xEE602204u, "alteyecaps"}, {0x123AA1ABu, "proxyeyecaps"},
+    {0xB7F3ECA1u, "fingernails"}, {0xC97C0C01u, "altfingernails"}, {0x2F8556CDu, "proxyfingernails"},
+    {0x38B84C7Du, "hairstrands"}, {0xCDECC238u, "althairstrands"}, {0x3C31D8BFu, "proxyhairstrands"},
+    // a story model's own colouring and make-up (cs_mandy): part of the person, not pieces to take off
+    {0x2B7F9BC8u, "skintone"}, {0x7C50AD43u, "brows"}, {0xBC5D1108u, "browscolor"}, {0x83A664E7u, "lashes"},
+    {0xBB5A1E47u, "lashescolor"}, {0x83BC550Au, "haircolor"}, {0x9F7CE58Fu, "makeuplipstick"}, {0x8CBFFD53u, "makeupeyeshadow"},
+    {0x424F80A0u, "makeupeyeliner"},
+};
+// Hair and beards: listed in Wearing Now (a catalog hairstyle replaces them), never taken off by Take Off Everything.
+const Named kHair[] = {
+    {0x864B03AEu, "hair"}, {0x7C3689DCu, "althair"}, {0xDCEE8C18u, "proxyhair"},
+    {0x44D2709Fu, "beard"}, {0xB84DB493u, "altbeard"}, {0x85DC8364u, "proxybeard"},
 };
 
 const Named* find(const Named* b, const Named* e, uint32_t h) {
@@ -103,7 +158,8 @@ bool has(const std::vector<uint32_t>& v, uint32_t h) { return std::find(v.begin(
 std::string name(uint32_t h) {
     if (const Named* n = find(std::begin(kCovering), std::end(kCovering), h)) return n->name;
     if (const Named* n = find(std::begin(kAccessories), std::end(kAccessories), h)) return n->name;
-    if (const Named* n = find(std::begin(kKept), std::end(kKept), h)) return n->name;
+    if (const Named* n = find(std::begin(kBody), std::end(kBody), h)) return n->name;
+    if (const Named* n = find(std::begin(kHair), std::end(kHair), h)) return n->name;
     return util::fmt("%08X", h);
 }
 
@@ -138,6 +194,18 @@ const uint8_t kCopy4Sig[] = {0x48, 0x85, 0xC9, 0x74, 0x04, 0x8B, 0x02, 0x89, 0x0
 const uint8_t kNopSig[] = {0xC3};
 // The first bytes of each routine in 1.0.2.1 (a moved or patched routine is never called).
 const uint8_t kResolveSig[] = {0x56, 0x48, 0x83, 0xEC, 0x20, 0xE8};
+// One piece onto any ped (0.10.0): see the top of the file.
+constexpr uint64_t kKeyRva = 0x01A67930, kResidentRva = 0x019E4DD0, kRequestRva = 0x007A0E80;
+constexpr uint32_t kModelInfoOff = 0x20, kGenderOff = 0x264, kGenderOther = 0xF6A70676u;
+constexpr uint64_t kRemoveItemRva = 0x019E50C0;  // RemoveMetaPedItem(u32 ecs handle, u32 item, u32 hide proxy 0)
+const uint8_t kRemoveItemSig[] = {0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x28, 0x44, 0x89, 0xC3, 0x89, 0xD6, 0x89, 0xCD, 0xE8};
+constexpr uint32_t kItemOff = 0x50, kRecordOff = 0x08, kRecordScan = 0x20;
+const uint8_t kKeySig[] = {0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x28, 0x44, 0x89, 0xC0, 0x44, 0x89, 0xC5,
+                           0x89, 0x11, 0x44, 0x89, 0x49, 0x04, 0x66, 0xC7, 0x41, 0x09};
+const uint8_t kResidentSig[] = {0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x48, 0x89, 0xCE, 0x48, 0x8D, 0x7C, 0x24, 0x20,
+                                0x48, 0x89, 0xF9, 0x48, 0x89, 0xF2, 0xE8};
+const uint8_t kRequestSig[] = {0x56, 0x57, 0x48, 0x83, 0xEC, 0x78, 0x4C, 0x89, 0xC8, 0x4C, 0x8B, 0x8C, 0x24, 0xB8, 0x00,
+                               0x00, 0x00, 0x48, 0x89, 0xCF, 0x48, 0x8B, 0x8C, 0x24, 0xB0, 0x00, 0x00, 0x00};
 const uint8_t kMetaSig[] = {0x89, 0xC8, 0x25, 0x00, 0x00, 0x3E, 0x00, 0x3D, 0x00, 0x00, 0x06, 0x00};
 const uint8_t kRemoveSig[] = {0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x30, 0x48, 0x85, 0xC9,
                               0x74, 0x48, 0x83, 0x7A, 0x08, 0x00, 0x48, 0x89, 0xD7, 0x74, 0x3F, 0x8B, 0xA9, 0x9C, 0x00, 0x00, 0x00};
@@ -160,6 +228,10 @@ using NewInvFn = uint64_t(__fastcall*)(uint32_t*, uint8_t*, uint8_t);
 using AttachFn = uint8_t(__fastcall*)(uint64_t, uint32_t);
 using FillFn = uint64_t(__fastcall*)(uint32_t, uint64_t, const uint32_t*, uint64_t, uint64_t, uint32_t);
 using BuildFn = uint8_t(__fastcall*)(uint32_t, uint8_t, const Delegate*, const Delegate*);
+using KeyFn = uint8_t*(__fastcall*)(uint8_t*, uint32_t, uint32_t, uint32_t);
+using ResidentFn = uint8_t(__fastcall*)(const uint8_t*);
+using RequestFn = void*(__fastcall*)(uint8_t*, const uint8_t*, uint32_t, const float*, const Delegate*, const Delegate*);
+using RemoveItemFn = void(__fastcall*)(uint32_t, uint32_t, uint32_t);
 
 uint64_t g_base = 0;
 int g_state = 0;        // 0 unchecked, 1 ready, -1 not this build
@@ -285,6 +357,115 @@ int guardedList(uint64_t meta, uint32_t* out, uint64_t* defs) {
     }
 }
 
+// Every component: category, item, definition, and the piece's key when its record holds a valid one. -1 on a fault.
+int guardedWorn(uint64_t meta, Worn* out, uint32_t max) {
+    __try {
+        if (!readable(meta + kCountOff, 8)) return -1;
+        const uint32_t count = *reinterpret_cast<const uint32_t*>(meta + kCountOff);
+        if (count > kMaxComponents || count > max) return -1;
+        for (uint32_t i = 0; i < count; ++i) {
+            const uint64_t blockAt = meta + kBlocksOff + uint64_t(i / 3) * 8;
+            if (!readable(blockAt, 8)) return -1;
+            const uint64_t entry = *reinterpret_cast<const uint64_t*>(blockAt) + uint64_t(i % 3) * kEntrySize;
+            if (!readable(entry, 16)) return -1;
+            const uint64_t def = *reinterpret_cast<const uint64_t*>(entry);
+            if (!readable(def + kItemOff, 8)) return -1;
+            Worn& w = out[i];
+            w = Worn{};
+            w.def = def;
+            w.item = *reinterpret_cast<const uint32_t*>(def + kItemOff);
+            w.cat = *reinterpret_cast<const uint32_t*>(def + kCatOff);
+            const uint64_t rec = *reinterpret_cast<const uint64_t*>(entry + kRecordOff);
+            if (!w.item || !readable(rec, kRecordScan + 12)) continue;
+            for (uint32_t o = 0; o <= kRecordScan; o += 4) {  // the key, checked: its item, and the 0xFF that ends every key
+                const uint8_t* k = reinterpret_cast<const uint8_t*>(rec + o);
+                uint32_t item = 0;
+                memcpy(&item, k, 4);
+                if (item != w.item || k[11] != 0xFF) continue;
+                memcpy(&w.key.lo, k, 8);
+                memcpy(&w.key.hi, k + 8, 4);
+                w.key.gender = k[8] >> 4;
+                w.keyAt = int(o);
+                break;
+            }
+        }
+        return int(count);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+bool guardedRemoveItem(uint32_t ecs, uint32_t item) {
+    __try {
+        reinterpret_cast<RemoveItemFn>(g_base + kRemoveItemRva)(ecs, item, 0);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        g_faulted = true;
+        return false;
+    }
+}
+
+// The key builder alone (no ped): 1 ran, -1 a fault. An item with no version for that gender comes back zeroed.
+int guardedBuild(uint32_t item, uint32_t gender, uint8_t* key) {
+    __try {
+        reinterpret_cast<KeyFn>(g_base + kKeyRva)(key, item, gender, 0);
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        g_faulted = true;
+        return -1;
+    }
+}
+// The gender value the game builds this ped's item keys with (as 0x02F800E0 works it out): 1 read, 0 no field, -1 fault.
+int guardedGender(uint64_t ped, uint32_t* gender) {
+    __try {
+        if (!readable(ped + kModelInfoOff, 8)) return 0;
+        const uint64_t mi = *reinterpret_cast<const uint64_t*>(ped + kModelInfoOff);
+        if (!readable(mi + kGenderOff, 4)) return 0;
+        const uint32_t h = *reinterpret_cast<const uint32_t*>(mi + kGenderOff);
+        *gender = h != 0 && h != kGenderOther ? 1u : 0u;
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        g_faulted = true;
+        return -1;
+    }
+}
+// The game's item key for this ped's body: 1 built, 0 the model has no gender field, -1 a fault.
+int guardedKey(uint64_t ped, uint32_t item, uint32_t pack, uint8_t* key, uint32_t* gender) {
+    __try {
+        if (!readable(ped + kModelInfoOff, 8)) return 0;
+        const uint64_t mi = *reinterpret_cast<const uint64_t*>(ped + kModelInfoOff);
+        if (!readable(mi + kGenderOff, 4)) return 0;
+        const uint32_t h = *reinterpret_cast<const uint32_t*>(mi + kGenderOff);
+        *gender = h != 0 && h != kGenderOther ? 1u : 0u;
+        reinterpret_cast<KeyFn>(g_base + kKeyRva)(key, item, *gender, pack);
+        key[10] = 0x0F;  // every LOD (0x02F800E0 does the same)
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        g_faulted = true;
+        return -1;
+    }
+}
+int guardedResident(const uint8_t* key) {
+    __try {
+        return reinterpret_cast<ResidentFn>(g_base + kResidentRva)(key) ? 1 : 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        g_faulted = true;
+        return -1;
+    }
+}
+// 1 the game took the request, 0 it didn't (its invalid key came back), -1 a fault.
+int guardedRequest(const uint8_t* key) {
+    alignas(16) uint8_t out[16] = {};
+    alignas(16) float pos[4] = {};  // the game reads it with an aligned load (nvianin: vmovaps at 0x00B46DFC)
+    alignas(16) Delegate none[2] = {};
+    __try {
+        reinterpret_cast<RequestFn>(g_base + kRequestRva)(out, key, 0, pos, &none[0], &none[1]);
+        return memcmp(out, key, 12) == 0 ? 1 : 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        g_faulted = true;
+        return -1;
+    }
+}
+
 // The ped's object and its MetaPed object, looked up again every time (a ped can be rebuilt or deleted).
 bool objects(const Ped& p, uint64_t* ped, uint64_t* meta, std::string* why) {
     *ped = *meta = 0;
@@ -303,6 +484,12 @@ bool supported(std::string* why) {
     const bool ok = check();
     if (!ok && why) *why = g_why;
     return ok;
+}
+
+// The ped's object (CPed*) from its reference, through the same checked, guarded resolver (Body Shape uses it).
+uint64_t pedObject(const Ped& p) {
+    if (!check() || !game::exists(p)) return 0;
+    return guardedResolve(p.a, p.b);
 }
 
 bool read(const Ped& p, std::vector<uint32_t>* out, std::string* why) {
@@ -380,12 +567,108 @@ bool remove(const Ped& p, const std::vector<uint32_t>& categories, std::string* 
     return true;
 }
 
+bool canWear(std::string* why) {
+    if (!check()) { if (why) *why = g_why; return false; }
+    static int ok = 0;
+    if (!ok)
+        ok = same(kKeyRva, kKeySig, sizeof kKeySig) && same(kResidentRva, kResidentSig, sizeof kResidentSig) &&
+                     same(kRequestRva, kRequestSig, sizeof kRequestSig) && same(kRemoveItemRva, kRemoveItemSig, sizeof kRemoveItemSig) &&
+                     game::nativeOk(kWearNative) && game::nativeOk(kTakeOffNative)
+                 ? 1 : -1;
+    if (ok < 0) {
+        if (why) *why = "the game's clothing loader isn't where 1.0.2.1 has it";
+        return false;
+    }
+    return true;
+}
+
+bool pieceKey(const Ped& p, uint32_t item, PieceKey* out, std::string* why, uint32_t pack) {
+    *out = PieceKey{};
+    if (!canWear(why)) return false;
+    uint64_t ped = 0, meta = 0;
+    if (!objects(p, &ped, &meta, why)) return false;
+    alignas(16) uint8_t key[16] = {};
+    uint32_t gender = 0;
+    const int r = guardedKey(ped, item, pack, key, &gender);
+    if (r < 0) { if (why) *why = "the game's item key faulted (switched off for this session)"; util::log("metaped: item key faulted; switched off"); return false; }
+    uint32_t got = 0;
+    memcpy(&got, key, 4);
+    if (r == 0 || got != item) { if (why) *why = "the game has no such piece for this body"; return false; }
+    memcpy(&out->lo, key, 8);
+    memcpy(&out->hi, key + 8, 4);
+    out->gender = int(gender);
+    return true;
+}
+
+int pieceLoaded(const PieceKey& k) {
+    if (!canWear(nullptr) || !k.lo) return -1;
+    alignas(16) uint8_t key[16] = {};
+    memcpy(key, &k.lo, 8);
+    memcpy(key + 8, &k.hi, 4);
+    return guardedResident(key);
+}
+
+bool requestPiece(const PieceKey& k, std::string* why) {
+    if (!canWear(why)) return false;
+    alignas(16) uint8_t key[16] = {};
+    memcpy(key, &k.lo, 8);
+    memcpy(key + 8, &k.hi, 4);
+    const int r = guardedRequest(key);
+    if (r < 0) { if (why) *why = "the game's loader faulted (switched off for this session)"; util::log("metaped: request faulted; switched off"); return false; }
+    if (!r && why) *why = "the game wouldn't load it";
+    return r == 1;
+}
+
+bool worn(const Ped& p, std::vector<Worn>* out, std::string* why) {
+    out->clear();
+    uint64_t ped = 0, meta = 0;
+    if (!objects(p, &ped, &meta, why)) return false;
+    std::vector<Worn> buf(kMaxComponents);  // on the heap: the fibers' stacks are small
+    const int n = guardedWorn(meta, buf.data(), kMaxComponents);
+    if (n < 0) { if (why) *why = "its component list is unreadable"; return false; }
+    out->assign(buf.begin(), buf.begin() + n);
+    return true;
+}
+
+int itemFits(uint32_t item, int gender) {
+    if (!canWear(nullptr) || gender < 0 || gender > 1) return -1;
+    alignas(16) uint8_t key[16] = {};
+    const int r = guardedBuild(item, uint32_t(gender), key);
+    if (r < 0) return -1;
+    uint32_t got = 0;
+    memcpy(&got, key, 4);
+    return got == item ? 1 : 0;
+}
+
+int bodyGender(const Ped& p) {
+    if (!canWear(nullptr)) return -1;
+    uint64_t ped = 0, meta = 0;
+    if (!objects(p, &ped, &meta, nullptr)) return -1;
+    uint32_t gender = 0;
+    return guardedGender(ped, &gender) == 1 ? int(gender) : -1;
+}
+
+bool removeItem(const Ped& p, uint32_t item, std::string* why) {
+    if (!canWear(why)) return false;
+    uint64_t ped = 0, meta = 0;
+    if (!objects(p, &ped, &meta, why)) return false;
+    uint32_t ecs = 0;
+    memcpy(&ecs, reinterpret_cast<const void*>(ped + kEcsOff), 4);
+    if (!guardedRemoveItem(ecs, item)) {
+        if (why) *why = "the game's piece removal faulted (switched off for this session)";
+        util::log("metaped: remove item %08X faulted; switched off", item);
+        return false;
+    }
+    return true;
+}
+
 #else  // the simulator, and builds that aren't MSVC: the game's code isn't there
 // The simulator can stand in for a ped's look (tests only: nothing sets simLook outside tests/sim/sim.cpp).
 bool simOn = false;
 std::vector<uint32_t> simLook;
 int simRemoves = 0;
 bool supported(std::string* why) { if (simOn) return true; if (why) *why = "needs game build 1.0.2.1"; return false; }
+uint64_t pedObject(const Ped&) { return 0; }
 bool read(const Ped&, std::vector<uint32_t>* out, std::string* why) {
     out->clear();
     if (!simOn) { if (why) *why = "needs game build 1.0.2.1"; return false; }
@@ -418,7 +701,66 @@ bool remove(const Ped&, const std::vector<uint32_t>& cats, std::string* why) {
             }
     return true;
 }
+// One piece onto any ped, in the simulator: a key is the item; a piece loads simLoadRequests requests after the first.
+int simLoadRequests = 2;
+std::map<uint32_t, int> simRequests;
+std::set<uint32_t> simNoKey;  // items the game has no key for on this body
+std::set<uint32_t> simKeyless;  // items whose record holds no key (a story model's own pieces)
+bool worn(const Ped& p, std::vector<Worn>* out, std::string* why) {
+    out->clear();
+    std::vector<Component> v;
+    if (!look(p, &v, why)) return false;
+    for (const Component& c : v) {
+        Worn w;
+        w.cat = c.cat;
+        w.def = c.def;
+        w.item = c.def != c.cat ? uint32_t(c.def) : 0;  // simDefs holds the item; 0 stands for a body part
+        if (w.item && !simKeyless.count(w.item)) { w.key.lo = w.item | (uint64_t(0x44E21C90u) << 32); w.key.hi = 0xFF0F0011u; w.key.gender = 1; w.keyAt = 0; }
+        out->push_back(w);
+    }
+    return true;
+}
+int simGender = 1;
+int bodyGender(const Ped&) { return simOn ? simGender : -1; }
+int itemFits(uint32_t item, int gender) { return !simOn || gender < 0 ? -1 : simNoKey.count(item) ? 0 : 1; }
+bool removeItem(const Ped&, uint32_t item, std::string* why) {
+    if (!supported(why)) return false;
+    for (size_t i = simDefs.size(); i-- > 0;)
+        if (simDefs[i] == item) { simDefs.erase(simDefs.begin() + i); if (i < simLook.size()) simLook.erase(simLook.begin() + i); }
+    return true;
+}
+bool canWear(std::string* why) { return supported(why); }
+bool pieceKey(const Ped&, uint32_t item, PieceKey* out, std::string* why, uint32_t pack) {
+    *out = PieceKey{};
+    if (!supported(why)) return false;
+    if (!item || simNoKey.count(item) || (pack && pack != 0x44E21C90u && simNoKey.count(pack))) { if (why) *why = "the game has no such piece for this body"; return false; }
+    out->lo = item;
+    out->hi = 0xFF0F0001u;
+    out->gender = 1;
+    return true;
+}
+int pieceLoaded(const PieceKey& k) { auto it = simRequests.find(uint32_t(k.lo)); return it != simRequests.end() && it->second >= simLoadRequests ? 1 : 0; }
+bool requestPiece(const PieceKey& k, std::string* why) {
+    if (!supported(why)) return false;
+    ++simRequests[uint32_t(k.lo)];
+    return true;
+}
 #endif
+
+bool wearPiece(const Ped& p, const PieceKey& k) {
+    if (!k.lo || !game::exists(p)) return false;
+    return vh::invoke<BOOL>(kWearNative, p, k.lo, k.hi, TRUE) != FALSE;
+}
+void removePiece(const Ped& p, uint32_t item) {
+    if (item && game::exists(p)) vh::invoke<void>(kTakeOffNative, p, item);
+}
+bool covers(uint32_t c) { return covering(c); }
+bool bodyPart(uint32_t c) { return find(std::begin(kBody), std::end(kBody), c) != nullptr; }
+bool hair(uint32_t c) { return find(std::begin(kHair), std::end(kHair), c) != nullptr; }
+bool listable(uint32_t c) { return covering(c) || accessory(c) || find(std::begin(kHair), std::end(kHair), c) != nullptr; }
+bool hasBody(const std::vector<uint32_t>& categories) {
+    return (has(categories, kBaseTops) && has(categories, kBaseBottoms)) || (has(categories, kBodyUppers) && has(categories, kBodyLowers));
+}
 
 // What comes off a ped wearing these categories: every accessory, and the clothing too when both body layers are there.
 // bodyKnown: the caller knows the body is there although the list shows no body layers. Jason's live look has neither
@@ -427,7 +769,7 @@ bool remove(const Ped&, const std::vector<uint32_t>& cats, std::string* why) {
 StripResult plan(const std::vector<uint32_t>& before, bool bodyKnown) {
     StripResult r;
     r.seen = before;
-    r.base = has(before, kBaseTops) && has(before, kBaseBottoms);
+    r.base = hasBody(before);
     r.bodyAssumed = !r.base && bodyKnown;
     const bool strip = r.base || bodyKnown;
     for (uint32_t c : before) {
@@ -469,7 +811,7 @@ StripResult strip(const Ped& p, bool bodyKnown) {
         }
     }
     for (uint32_t c : r.requested) (has(now, c) ? r.returned : r.removed).push_back(c);
-    r.baseKept = !r.base || (has(now, kBaseTops) && has(now, kBaseBottoms));
+    r.baseKept = !r.base || hasBody(now);
     if (r.bodyAssumed) util::log("metaped: stripped without body layers listed; now %zu components: %s", now.size(), list(now).c_str());
     r.ok = true;
     return r;

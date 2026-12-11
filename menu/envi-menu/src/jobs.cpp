@@ -26,6 +26,7 @@ bool post(const char* label, std::function<void()> fn) {
     return true;
 }
 
+size_t queued() { return g_queue.size(); }
 bool busy() { return !g_current.empty() || !g_queue.empty(); }
 const char* current() { return g_current.c_str(); }
 

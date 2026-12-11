@@ -14,3 +14,6 @@ each script point at the analysis workspace they were run in; adjust them to you
 
 `psin.py` / `dec.py` are a small PSIN (PSO v122) reader: block table, LSCH schema, arrays (types 82/92),
 sorted maps (type 113: { u64, u64 ref, u16 count }), hash pools (type 77).
+
+`catalog_classes.py items.json` lists the catalog's item classes (clothing, cosmetic, vehiclemod...) and which carry a
+gender tag: a check that the Wardrobe has every piece (0.10.0: clothing + cosmetic = the 6,311 items).

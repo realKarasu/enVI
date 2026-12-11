@@ -100,6 +100,31 @@ Candidates, cheapest test first:
 - research/vehicles/classify_presets.py writes classified.json: every preset of every model, its kit, label, kind
   and named parts.
 
+## 2026-12-07 evening: Police Stockade and Police Tempesta have no body (0.10.0)
+- In game (larp, GamingHomie): Police Stockade (526BC3A0, kit 9E5792E8) and Police Tempesta (691E2C3B, kit BADBDC96)
+  show wheels, lights and parts only. Same with No Trackers off, after Next / Previous Preset (the Stockade's other
+  preset on that kit, 6459677B harpoons, too) and seconds later: the shell is never drawn. Plain and wrapped Tempesta
+  are fine. Not timing, not visibility (SET_ENTITY_VISIBLE did nothing).
+- Looked for a marker in vehicleinfo and found none that separates them from working police kits:
+  - preset +0x80 is a bitmask (Stockade police 0x1FFFFF vs plain 0x7FFFFF; Tempesta police 0x1FF vs 0x1FFF), but
+    464 presets on 128 models narrow it (Gauntlet's police presets 0xFFF vs 0x3C37E, and they work);
+  - the kit record (kit, 0, 1, tag, model key, n1 items, n2 entries) lists the kit's items: Stockade's police kit drops
+    11 of the plain kit's 33, Tempesta's has 7 of 144, but Gauntlet's police kit drops 97 and Buffalo's 100 and work;
+  - the apply routine (0x3815BE0 from the native at 0x4A7E950) only switches the kit and diffs the part lists; it
+    doesn't read +0x80. No preset hash is referenced outside vehicleinfo.
+- 0.10.0 lists the three presets in vehpresets.cpp (kBodyless); the rows stay, only the tracker-free fallback avoids them.
+  Not yet tested in game: Police Blast (kit 4990D39E), Buzzard, Lurepredator, Coquette (kit 40AAA8F5, 9 of 117 items).
+- In game, 22:48: the raw apply native on a plain Stockade 17 s old did nothing (kit stayed DE7B4163): a kit change
+  only takes on a new car. `vmod add` of the roof bar (B7EC0DD7) on a plain Stockade: refused (returned 0, no change).
+  The `shot` lab command froze the game with another window in front: don't use it in these tests.
+- Solved (23:00-23:28): the body is a part. Plain Stockade, the game's own item list (CVehicleModComponent +0x304 /
+  +0x308, ~112 items, paint and livery included): D4F4F125 first; after 0x526BC3A0 it's gone. The apply routine takes
+  off every part the preset doesn't list. Putting the removed parts back with 0x03D1E560 (the game's add, no kit
+  check): all of them -> body back but the plain livery too; only the native's first four -> still Gruppe Sechs; only
+  plain-kit parts the police kit lacks (D4F4F125; Tempesta 5CB36189) -> body back, police preset kept. Still the
+  Gruppe Sechs van, and the Tempesta a plain black one with no lights or siren: the game has no police look for them,
+  so 0.10.0 calls them Gruppe Sechs Stockade and Tempesta (Black).
+
 ## 2026-12-07: trackers (0.9.2, "spawned cars have trackers")
 - A tracker is a part: joaat names `basic_tracker` 8BC8BE8D, `integrated_tracker` 3A402C7E, `advanced_tracker` BCD8A25F,
   `military_tracker` 6CFDDD3E (VISE's fifth, 2147F71C, has no known name and no vehicleinfo uses it). The slot is
@@ -128,3 +153,57 @@ Result 2026-12-07: works in game (reported by the developer after the first test
    notification. The second means the game ignores the remove call from a plugin; then police versions keep trackers.
 3. Drive the spawned Banshee around for a minute: no tracker icon / ping on the HUD, no police interest beyond normal.
 4. Vehicle Options > Remove Tracker in a stolen tracked car: the value goes Fitted -> None.
+
+<!-- From Gamen0ut's pull request #54 (0.10.1). -->
+
+## Key cloner (2026-12-09, larp, story before chapter 3)
+Spawned modern cars (Invetero Coquette D10, police version too) show "Clone Key [F]" and the engine won't start; F only
+gets in / out. Tried on the car you sit in, none helped (prompt stays, no start):
+- oakboat/gta6master's unlock (vehicle_spawn.cpp): `SET_VEHICLE_DOORS_LOCKED 0xF8A2AA2669087595(veh, 1)`, then
+  `0xE0EF4FFB6A7C23C7(veh, 0)` and `0xEF7185CF3B34C7C6(veh, 0)` (its "hotwire" flags). nokey_test_lab.run.txt.
+- `SET_VEHICLE_HAS_BEEN_OWNED_BY_PLAYER(veh, true)`, `SET_VEHICLE_ENGINE_ON(veh, true, true, false)`.
+  `IS_VEHICLE_STOLEN(veh)` was already false.
+Trace in the car (count 10): the game polls the inventory (CREATE_ITEMSET / INVENTORY_GET_INVENTORY_ITEM ...).
+Traced with arguments while getting out and back in (30 s):
+- `_ITEMDATABASE_IS_KEY_VALID(0x74C07A41, 0) -> true`, then `_ITEMDATABASE_FILLOUT_UI_DATA(0x74C07A41, ...)`: the prompt's
+  item. 0x74C07A41 is most likely the Key Cloner gadget (name not found by joaat guesses).
+- `_INVENTORY_GET_INVENTORY_ITEM_EQUIPPED_IN_SLOT(inv 0xA2000E7D, guid, slot 0x861004DC23C538BE, 0, out) -> true` and
+  `INVENTORY_GET_CHILDREN_IN_SLOT_COUNT(same) -> 1`: what's equipped in one slot.
+- The game itself calls `SET_VEHICLE_ENGINE_ON(veh, true, true, false)` on entry: the block is in its own key check.
+Next: give the player item 0x74C07A41 (lab `item 0x74C07A41 1`, VI_GIVE_ITEM_TO_PED_ASYNC) and see if Clone Key works.
+- `item 0x74C07A41 1` (keycloner_give_lab.run.txt, 00:10): "give item 74C07A41: frame 0 status 5", lab "item ok". In game nothing
+  changed: still "Clone Key", engine won't start. (Like `item 0x7C407083` for cash: the give reports ok but may add nothing.)
+- Lead left: the car trace also had one `UNLOCK_IS_UNLOCKED(Hash, int)` call. The Key Cloner may be a story **unlock**, not an
+  item. The SDK has only unlock getters (UNLOCK_IS_UNLOCKED / UNLOCK_IS_VISIBLE / _UNLOCK_IS_LOOTABLE / _UNLOCK_IS_NEW), no
+  named setter. Next: trace UNLOCK_IS_UNLOCKED with arguments on entering the car to get the unlock hash.
+
+## Fuel (2026-12-09 00:13, larp, a drivable car at ~50%)
+Natives (VISE, MIT, docs/re-deep/vehicle-physics-controls-1.0.2.1.md, static RE on this build):
+- `_SET_PETROL_LEVEL_FRACTION 0x27AF2B2CB362AC7B(vehicle, float 0..1)`: every tank = fraction * capacity (rejects < 0, > 1).
+- `_SET_MIN_PETROL_LEVEL_FRACTION 0x6B5AE56CDDA2D72A(vehicle, float 0..1)`: floor for the level; 1.0 = infinite fuel, 0.0 = off.
+- `_GET_VEHICLE_PETROL_CAPACITY_AND_LEVEL 0x9D3825FF88C2ACF0(vehicle, float* cap, float* level)`.
+In game (ViceConsole `call`, the vehicle passed as its two raw cells): read cap 50, level 25.44 (the gauge showed ~50%);
+SET_PETROL_LEVEL_FRACTION 1.0 -> read 50 / 50.
+
+**Lab caveat:** lab `native ... veh` / `me` did NOT reach the game for these natives (GET_ATTRIBUTE_RANK and the fuel
+read returned the arguments unchanged, buffers untouched). So the earlier lab tests of oakboat's unlock
+(nokey_test_lab.run.txt) and of fuel 0.1 / 1.0 prove nothing: redo them through the console with raw cells. The ViceConsole
+`call` with `$n` (an entity result) didn't work either; two raw cells did.
+- Infinite fuel (00:14): SET_PETROL_LEVEL_FRACTION 0.5 -> read 25 / 50; then SET_MIN_PETROL_LEVEL_FRACTION 1.0 -> read 50 / 50 at once.
+  After ~6 min of driving (00:21): still 50 / 50, gauge full. **Refuel and Infinite Fuel confirmed in game.**
+  Turning it off: SET_MIN_PETROL_LEVEL_FRACTION(vehicle, 0.0) (VISE does this on the old and new vehicle when toggled off).
+
+## Key cloner: SOLVED (2026-12-09 00:28, larp, before chapter 3)
+Through the ViceConsole (vehicle as two raw cells), in the Invetero Coquette D10 showing "Clone Key":
+```
+call 0xF8A2AA2669087595 <veh> 1     SET_VEHICLE_DOORS_LOCKED(veh, 1)   lock state 1 = unlocked
+call 0xE0EF4FFB6A7C23C7 <veh> 0     clear immobilizer / hotwire flag (C12+0x10 bit 13, 0x2000)
+call 0xEF7185CF3B34C7C6 <veh> 0     clear the other flag (bit 12, 0x1000)
+```
+Result: "Clone Key" gone, the engine started, the car drives. (The earlier "failed" try at 23:58-00:00 went through the lab, which
+doesn't reach the game for entity natives; the owned-by-player / engine-on / item 0x74C07A41 tries were not needed.)
+Source: oakboat/gta6master (MIT) src/vehicle_spawn.cpp `submit_vehicle_unlock`; VISE (MIT) `unlock_and_clear_hotwire` does the same.
+
+## In the menu (2026-12-09 00:35, larp, src/nokey.cpp, src/fuel.cpp)
+Built and hot-reloaded (ViceHook `reload`). All four checked in game: Vehicle Spawner > No Key Needed (a spawned Coquette D10
+started, no "Clone Key"), Vehicle Options > Unlock (No Key), Refuel (gauge full) and Infinite Fuel (stays full; off: drops again).

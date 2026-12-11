@@ -1,4 +1,7 @@
 // Kerosene - utilities: strings, hashing, paths, ini files, logging.
+//
+// Translations (0.10.0): fmt / notify / toast translate their format text, by xuanwoa (github.com/xuanwoa, pull
+// request #15).
 #include "kerosene.h"
 #include <mmsystem.h>
 #include <xinput.h>
@@ -12,9 +15,10 @@ namespace util {
 
 std::string fmt(const char* f, ...) {
     char buf[1024];
+    const std::string translated = i18n::tr(f ? f : "");
     va_list ap;
     va_start(ap, f);
-    vsnprintf(buf, sizeof(buf), f, ap);
+    vsnprintf(buf, sizeof(buf), translated.c_str(), ap);
     va_end(ap);
     return buf;
 }
@@ -30,9 +34,10 @@ void log(const char* f, ...) {
 
 void notify(const char* f, ...) {
     char buf[512];
+    const std::string translated = i18n::tr(f ? f : "");
     va_list ap;
     va_start(ap, f);
-    vsnprintf(buf, sizeof(buf), f, ap);
+    vsnprintf(buf, sizeof(buf), translated.c_str(), ap);
     va_end(ap);
     logLine((std::string("[enVI] ") + buf).c_str());
     if (!ui::settings.cleanMode) showNotification(buf);
@@ -41,17 +46,46 @@ void notify(const char* f, ...) {
 void toast(const char* f, ...) {
     if (ui::settings.cleanMode) return;
     char buf[512];
+    const std::string translated = i18n::tr(f ? f : "");
     va_list ap;
     va_start(ap, f);
-    vsnprintf(buf, sizeof(buf), f, ap);
+    vsnprintf(buf, sizeof(buf), translated.c_str(), ap);
     va_end(ap);
     showNotification(buf);
 }
 
 std::string upper(std::string s) {
-    for (char& c : s)
-        if (c >= 'a' && c <= 'z') c = char(c - 32);
-    return s;
+    // ASCII plus Latin-1 letters, so French headings (Paramètres du menu) become
+    // PARAMÈTRES DU MENU. Other scripts, including Chinese, have no case and stay as they are.
+    std::string out;
+    out.reserve(s.size());
+    for (size_t i = 0; i < s.size();) {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        if (c < 0x80) {
+            out.push_back(c >= 'a' && c <= 'z' ? char(c - 32) : char(c));
+            ++i;
+            continue;
+        }
+        if ((c & 0xE0) == 0xC0 && i + 1 < s.size()) {
+            const unsigned char c2 = static_cast<unsigned char>(s[i + 1]);
+            const unsigned cp = (unsigned(c & 0x1F) << 6) | (c2 & 0x3F);
+            unsigned up = cp;
+            if (cp >= 0xE0 && cp <= 0xF6) up = cp - 0x20;        // à-ö
+            else if (cp >= 0xF8 && cp <= 0xFE) up = cp - 0x20;   // ø-þ
+            if (up == cp) {
+                out.push_back(char(c));
+                out.push_back(char(c2));
+            } else {
+                out.push_back(char(0xC0 | (up >> 6)));
+                out.push_back(char(0x80 | (up & 0x3F)));
+            }
+            i += 2;
+            continue;
+        }
+        out.push_back(char(c));
+        ++i;
+    }
+    return out;
 }
 
 std::string lower(std::string s) {
@@ -274,6 +308,18 @@ double now() {
     return double(c.QuadPart) * inv;
 }
 
+// The game process's start time and id (woxa99, pull request #20): a hot reload of Kerosene keeps it, a new run of
+// the game changes it, so state.ini can tell its own references from an earlier run's.
+const std::string& gameSessionId() {
+    static const std::string id = [] {
+        FILETIME start{}, exit{}, kernel{}, user{};
+        if (GetProcessTimes(GetCurrentProcess(), &start, &exit, &kernel, &user))
+            return fmt("%08lX%08lX-%lu", start.dwHighDateTime, start.dwLowDateTime, GetCurrentProcessId());
+        return std::string();
+    }();
+    return id;
+}
+
 // ---- Ini --------------------------------------------------------------------------------------
 bool Ini::load(const std::wstring& path) {
     kv.clear();
@@ -283,7 +329,12 @@ bool Ini::load(const std::wstring& path) {
         if (l.empty() || l[0] == '#' || l[0] == ';' || l[0] == '[') continue;
         size_t eq = l.find('=');
         if (eq == std::string::npos) continue;
-        set(trim(l.substr(0, eq)), trim(l.substr(eq + 1)));
+        std::string key = trim(l.substr(0, eq));
+        // Up to 0.10.1 Visuals saved settings.ini with "Kerosene settings" as its header, with no # and no line break, so
+        // it stuck to the first key ("Kerosene settingsvis_ped"), once more with every save: the key is read back as it was.
+        static const std::string kStuck = "Kerosene settings";
+        while (key.size() > kStuck.size() && key.compare(0, kStuck.size(), kStuck) == 0) key.erase(0, kStuck.size());
+        set(key, trim(l.substr(eq + 1)));
     }
     return true;
 }
@@ -329,14 +380,19 @@ void Ini::seti(const std::string& k, int v) { set(k, fmt("%d", v)); }
 }  // namespace util
 
 // ---- pads -------------------------------------------------------------------------------------
-// ViceHook newer than 0.3.2 exports getPadState (XInput and, under larp, SDL 3 pads, merged); older builds don't,
-// so it is looked up, not linked, and XInput is read here instead (all four slots, merged the same way).
+// Every pad, merged (buttons OR-ed, so a pad seen two ways is still one press):
+//   ViceHook newer than 0.3.2 exports getPadState: XInput (Xbox pads, and whatever Steam Input or DS4Windows shows as
+//   one) and, under a layer with SDL3.dll, what the layer reads through it. Older builds don't, so it is looked up,
+//   not linked, and XInput is read here instead (all four slots, merged the same way).
+//   pads.cpp: PlayStation and Switch Pro pads, read by Kerosene itself from HID, whatever the layer (0.10.2: before,
+//   those reached the menu only when the layer read them through SDL3.dll).
 namespace {
 typedef BOOL(WINAPI* GetPadStateFn)(util::Pad*);
 typedef DWORD(WINAPI* XInputGetStateFn)(DWORD, XINPUT_STATE*);
 typedef UINT(WINAPI* JoyGetNumDevsFn)();
 typedef MMRESULT(WINAPI* JoyGetDevCapsWFn)(UINT_PTR, LPJOYCAPSW, UINT);
 typedef MMRESULT(WINAPI* JoyGetPosExFn)(UINT, LPJOYINFOEX);
+int g_padFamily = 0;  // util::padFamily
 void mergeStick(SHORT& x, SHORT& y, SHORT nx, SHORT ny) {
     if (std::abs(int(nx)) + std::abs(int(ny)) > std::abs(int(x)) + std::abs(int(y))) x = nx, y = ny;
 }
@@ -445,6 +501,35 @@ bool util::padState(Pad* out) {
             mergeStick(out->rx, out->ry, g.sThumbRX, g.sThumbRY);
         }
     }
+    const WORD fromHook = out->buttons;
+    Pad hid{};
+    int hidFamily = -1;
+    const bool hidAny = pads::readHid(&hid, &hidFamily);
+    if (hidAny) {
+        any = true;
+        out->buttons |= hid.buttons;
+        out->leftTrigger = std::max(out->leftTrigger, hid.leftTrigger);
+        out->rightTrigger = std::max(out->rightTrigger, hid.rightTrigger);
+        mergeStick(out->lx, out->ly, hid.lx, hid.ly);
+        mergeStick(out->rx, out->ry, hid.rx, hid.ry);
+    }
     if (pollSonyWinmm(out)) any = true;
+    // Which labels the menu shows: the style of the pad a button was last pressed on. A press that came through
+    // XInput / SDL from a PlayStation or Switch pad (a remapper, or the layer's SDL) shows that pad's style too.
+    if (hid.buttons && hidFamily >= 0) g_padFamily = hidFamily;
+    else if (fromHook) g_padFamily = pads::connectedFamily();
+    // Once per route, the first button seen (Kerosene's log says which way pads reach the menu).
+    static bool saidHook = false, saidHid = false;
+    if (fromHook && !saidHook) {
+        saidHook = true;
+        log("pads: menu buttons come through %s", hook ? "ViceHook (XInput, and the layer's SDL3 pads)" : "XInput");
+    }
+    if (hid.buttons && !saidHid) {
+        saidHid = true;
+        log("pads: menu buttons come from Kerosene's own HID reader (%s pad)", hidFamily == 2 ? "Switch Pro" : "PlayStation");
+    }
+    if (any) pads::padSeen();
     return any;
 }
+
+int util::padFamily() { return g_padFamily; }

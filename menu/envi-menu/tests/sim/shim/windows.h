@@ -86,9 +86,15 @@ inline int WideCharToMultiByte(unsigned, DWORD, const wchar_t* w, int n, char* o
 inline int MultiByteToWideChar(unsigned, DWORD, const char* s, int n, wchar_t* out, int){ if(out) for(int i=0;i<n;i++) out[i]=(unsigned char)s[i]; return n; }
 inline DWORD GetTickCount(){ return (DWORD)(g_simTime*1000); }
 inline BOOL DisableThreadLibraryCalls(HMODULE){ return 1; }
-inline HMODULE GetModuleHandleW(const wchar_t*){ return nullptr; }
+// ViceHook.dll's getPadState, when a test hands one in (sim.cpp, KEROSENE_SIM_PAD); else no module is found.
+inline FARPROC& simGetPadState() { static FARPROC f = nullptr; return f; }
+inline HMODULE GetModuleHandleW(const wchar_t* n){
+    static const wchar_t kVh[] = L"ViceHook.dll";
+    if (n && simGetPadState()) { int i = 0; while (n[i] && n[i] == kVh[i]) ++i; if (!n[i] && !kVh[i]) return (HMODULE)0x7000; }
+    return nullptr; }
 inline HMODULE LoadLibraryW(const wchar_t*){ return nullptr; }
-inline FARPROC GetProcAddress(HMODULE, const char*){ return nullptr; }
+inline FARPROC GetProcAddress(HMODULE m, const char* f){
+    return m == (HMODULE)0x7000 && f && std::string(f) == "getPadState" ? simGetPadState() : nullptr; }
 // Memory queries: the simulator only hands out real process memory, so any non-null address is "committed".
 typedef struct { void* BaseAddress; void* AllocationBase; DWORD AllocationProtect; size_t RegionSize; DWORD State, Protect, Type; } MEMORY_BASIC_INFORMATION;
 #define MEM_COMMIT 0x1000
@@ -134,6 +140,8 @@ struct FILETIME { DWORD dwLowDateTime = 0, dwHighDateTime = 0; };
 struct WIN32_FILE_ATTRIBUTE_DATA { DWORD dwFileAttributes; FILETIME ftCreationTime, ftLastAccessTime, ftLastWriteTime; DWORD nFileSizeHigh, nFileSizeLow; };
 enum GET_FILEEX_INFO_LEVELS { GetFileExInfoStandard };
 inline BOOL GetFileAttributesExW(const wchar_t*, GET_FILEEX_INFO_LEVELS, void*) { return 0; }
+inline void* GetCurrentProcess(){ return (void*)-1; }
+inline BOOL GetProcessTimes(void*, FILETIME* a, FILETIME*, FILETIME*, FILETIME*){ a->dwLowDateTime = 1; return TRUE; }
 inline LONG CompareFileTime(const FILETIME* a, const FILETIME* b) { return a->dwLowDateTime == b->dwLowDateTime && a->dwHighDateTime == b->dwHighDateTime ? 0 : 1; }
 typedef void* HANDLE;
 #define INVALID_HANDLE_VALUE ((HANDLE)(intptr_t)-1)

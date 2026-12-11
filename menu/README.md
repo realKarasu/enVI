@@ -4,7 +4,7 @@ Part of [realKarasu/enVI](https://github.com/realKarasu/enVI). This is the sourc
 
 | File in the mods folder | Built from |
 |---|---|
-| `mods\enVI.asi` + `mods\enVI\` + `mods\ViceHook.dll` (**default enVI Menu**: player, BuckMe bank & cash, 327 vehicles, wardrobe, teleports, world, weapons, chaos) | `envi-menu/` (rebranded fork of [ACDevkit/Kerosene `v0.9.2-alpha`](https://github.com/ACDevkit/Kerosene/releases/tag/v0.9.2-alpha) on the ViceHook SDK, with `enVI Midnight` default theme, `F4` hotkey, and native Sony DualSense + Touchpad open) |
+| `mods\enVI.asi` + `mods\enVI\` + `mods\ViceHook.dll` (**default enVI Menu**: player, BuckMe bank & cash, 327 vehicles, wardrobe, teleports, world, weapons, chaos) | `envi-menu/` (rebranded fork of [ACDevkit/Kerosene `v0.10.2-alpha`](https://github.com/ACDevkit/Kerosene/releases/tag/v0.10.2-alpha) on the ViceHook SDK, with `enVI Midnight` default theme, `F4` hotkey, and native Sony DualSense + Touchpad open) |
 | `mods\viper_trainer.dll` (legacy Rust F4 menu) | `viper/mods/examples/trainer` on the VIper framework (`viper/crates`) |
 | `shvi\shvi_core.dll`, `shvi\plugins\trainer.asi` (legacy ScriptHook VI trainer) | `scripthook-vi` (ScriptHook VI with enVI's trainer changes) |
 
@@ -29,6 +29,6 @@ No game files are here. Game-derived data and build outputs stay out of the repo
 
 ## Licenses
 
-- enVI Menu (`envi-menu/`): MIT (`envi-menu/LICENSE`), based on [ACDevkit/Kerosene](https://github.com/ACDevkit/Kerosene) and ViceHook.
+- enVI Menu (`envi-menu/`): MIT (`envi-menu/LICENSE`), based on [ACDevkit/Kerosene](https://github.com/ACDevkit/Kerosene) and ViceHook. Also includes these Kerosene pull requests: [#94](https://github.com/ACDevkit/Kerosene/pull/94) (Auto Drive) and [#93](https://github.com/ACDevkit/Kerosene/pull/93) (Body Presets) by akarakalp, [#90](https://github.com/ACDevkit/Kerosene/pull/90) (Bodyguards) by atatotata, [#85](https://github.com/ACDevkit/Kerosene/pull/85) (Clear Wanted Level) by Syarx, [#80](https://github.com/ACDevkit/Kerosene/pull/80) (French) by urattems.
 - VIper: LGPL-2.1-or-later (`viper/LICENSE`).
 - ScriptHook VI: see its upstream repository.

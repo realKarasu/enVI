@@ -9,6 +9,7 @@
 //   player.cpp     Player
 //   vehicles.cpp   Vehicle spawner + Vehicle options
 //   metaped.cpp    The live look of a ped (MetaPed): clothes off the ped you control (issue #13)
+//   looks.cpp      Character looks: a ped in one of its own model's looks (pull request #26)
 //   trackers.cpp   No trackers on spawned vehicles (0.9.2): the tracker part taken off, or a tracker-free preset
 //   peds.cpp       Peds: spawner, model changer, story characters (clothing is wardrobe.cpp)
 //   npc.cpp        NPC inspector (director mode)
@@ -30,6 +31,7 @@
 
 #include "core.h"
 #include "natives.h"  // ViceHook SDK: includes main.h, types.h, nativecaller.h
+#include "../include/kerosene_addon.h"
 
 // Between the hook's types and the engine's: the same bytes, so a straight copy.
 static_assert(sizeof(engine::Handle) == sizeof(Entity), "engine::Handle mirrors the hook's entity reference");
@@ -56,6 +58,7 @@ namespace game {
 Ped me();
 int player();
 Vehicle vehicle();         // the vehicle the player is using, or none
+bool driverSeat();         // sitting in the driver's seat of a vehicle now (not getting in or out)
 Entity mover();            // the vehicle when driving, else the player
 bool exists(const Entity& e);
 bool isPed(const Entity& e);
@@ -75,11 +78,16 @@ bool loadModel(uint64_t key, int timeoutMs);  // waits: worker fiber only
 void releaseModel(uint64_t key);
 bool setPlayerModel(uint64_t key);            // waits: worker fiber only (creates the ped, takes control)
 bool restoreOriginal();                       // waits: back to your story character
+bool playAsNpc(const Ped& ped);               // waits: worker fiber only (control into an NPC already in the world)
+bool playingAsNpc();                          // you're playing as such an NPC (it's left in the world afterwards)
+const char* npcSwitchBlocked();               // why you can't switch into an NPC now; nullptr when you can
+const char* npcRefused(const Ped& ped);       // why this ped can't be played as; nullptr when it can
+inline constexpr const char* kNpcInScene = "That ped is part of a story scene: Peds > Copy Nearest NPC copies them";  // npcRefused's answer for them
 // Despawn and spawn a story character again so the ped is built from the wardrobe.
 // If you are that character, control, position and seat come back to the new ped.
 // Waits: worker fiber only.
 bool rebuildStoryCharacter(uint32_t charHash);
-bool transformed();                           // you're controlling a ped Kerosene made
+bool transformed();                           // you're controlling another ped (a model change, or an NPC you took over)
 Ped basePed();                                // your story character, even while you're another ped
 uint32_t originalCharacter();                 // its persistent-character hash when known (0 if not)
 void transformTick(double now);               // UI fiber, every frame: visibility, hidden original, death
@@ -88,8 +96,25 @@ bool deleteEntity(Entity& e);                 // mission entity + DELETE_*; true
 bool spawnedByKerosene(const Entity& e);      // made by createPed / createVehicle this session (World's Clear Area clears these)
 bool createVehicle(uint64_t key, Vector3 pos, float heading, Vehicle* out);  // worker fiber only (waits)
 bool createPed(uint64_t key, Vector3 pos, float heading, Ped* out);          // worker fiber only (waits)
+bool createHelperPed(uint64_t key, Vector3 pos, float heading, Ped* out);    // the same, addons not told (a ped Kerosene uses and deletes)
 bool groundZ(Vector3 at, float* z);
-Entity aimedEntity();                          // what the player is free-aiming at
+// What the last aimedEntity() probe saw. `how` is the winner: 0 none, 1 free-aim, 2 lock-on, 3 cone.
+struct AimInfo {
+    BOOL free = FALSE;
+    Entity freePed;
+    BOOL lock = FALSE;
+    Entity lockPed;
+    BOOL cone = FALSE;
+    Entity conePed;
+    Entity nearestPed;
+    float nearestDist = 60.f;                  // metres from the camera; cone range until a nearest ped is seen
+    float nearestAngle = 0.f;                  // degrees from the camera's forward direction
+    Entity ped;                                // the first valid ped in the chain
+    int how = 0;
+};
+Entity aimedEntity(int* how, bool cone = false);  // free aim, then lock-on, then (cone) the nearest ped ahead of the camera
+Entity aimedEntity();                          // wrapper around aimedEntity(nullptr)
+const AimInfo& lastAim();                     // diagnostics from the last probe
 void trackAim(double now);                     // every frame: remembers the last live ped you aimed at
 Ped recentAimedPed(double maxAge);             // the ped you're aiming at, or aimed at within maxAge seconds
 std::vector<Ped> nearbyPeds(float radius, int max);
@@ -112,14 +137,30 @@ extern const int kWeaponSetCount;
 // ============================================================================================
 //  feature modules: each builds its menu and runs per-frame work
 // ============================================================================================
+// Criminal Profile (criminal.cpp, 0.10.1, lixiangwuxian #35 and Gamen0ut #55): Jason's and Lucia's profile and score, with
+// a lock. UI fiber (criminal::tick from the main loop).
+namespace criminal {
+bool supported();
+std::string current(int who);   // 0 Jason, 1 Lucia: "Professional (0)", "" when unsupported
+void tick(double now);
+int buildMenu();
+}  // namespace criminal
+// Relationship (relationship.cpp, 0.10.1, Gamen0ut #57): Jason and Lucia's relationship, 0 to 100, with a lock. UI fiber.
+namespace relation {
+bool supported();       // can be set (game build 1.0.2.1, MSVC build)
+float current();        // the game's value, -1 when it can't be read
+std::string status();   // "69 (the story allows 22 to 69)"
+void tick(double now);
+int buildMenu();
+}  // namespace relation
 namespace player {
 struct State {
     bool god = false, invisible = false, freeze = false, policeIgnore = false, everyoneIgnore = false;
-    bool neverWanted = false, noRagdoll = false, stamina = false;
+    bool neverWanted = false, noRagdoll = false, stamina = false, focus = false;  // focus: Unlimited Focus (0.10.1)
     float runSpeed = 1.0f;
     int wanted = 0;
 };
-void runBoost(const Ped& p, float mult);  // Run Speed, every frame
+void runBoost(const Ped& p, float mult, float dt);  // Run Speed, every frame (dt: seconds since the last call)
 State& state();
 void applyOffs(const State& before);  // switch off, once, what was on in `before` but is off now
 bool walletRecord(uint64_t guid[2], uint32_t* qty);  // story wallet (read only): its GUID and the cash it holds
@@ -130,7 +171,7 @@ void reset();
 // Story-mode cash through the game's own inventory code (wallet.cpp). Build 1.0.2.1 only: every call is
 // signature-checked and guarded, and a fault switches it off for the session.
 namespace wallet {
-enum class Result { Ok, Unsupported, NoPlayer, NotReady, NoCashItem, Invalid, AtLimit, Faulted };
+enum class Result { Ok, Unsupported, NoPlayer, NotReady, NoCashItem, Invalid, AtLimit, Faulted, NoOwnWallet, Refused, Unconfirmed, AccountFull };
 enum class Bucket { Wallet, Bank, Stash };  // the game's three money containers; BuckMe is one of Bank / Stash (research\cash\NOTES.md)
 constexpr int64_t kBuckMeCap = 999999999;  // the most Kerosene puts in BuckMe (VISE's cap; the game's own account limits only apply to deposits)
 constexpr int64_t kWalletCap = 20000;       // pocket cash is capped by the game at $20,000 per character; above it, shops reject purchases
@@ -143,6 +184,16 @@ Result read(int64_t* cash);                                              // the 
 // Stash: the item's own quantity.
 Result add(int64_t amount, int64_t* before = nullptr, int64_t* after = nullptr, Bucket bucket = Bucket::Wallet);  // amount > 0
 Result set(int64_t value, int64_t* before = nullptr, int64_t* after = nullptr, Bucket bucket = Bucket::Wallet);   // value >= 1 (an emptied item may be removed)
+// The cash of the character you control, in its own inventory (0.10.1): the game pays it in, as when the story pays you, so it
+// works from $0 and for an NPC or model you're playing as that has a wallet of its own. Up to kWalletCap.
+bool creditSupported(std::string* why = nullptr);
+Result cashOf(const Ped& who, int64_t* cash);                                          // who: the ped you control
+Result credit(const Ped& who, int64_t amount, int64_t* before = nullptr, int64_t* after = nullptr);  // worker fiber (waits for the game)
+// BuckMe, paid in by the game's own transaction (as the ATM and the story do), so it can be spent: writing the number alone shows the
+// money but the game won't take it (issue #53). The account's own limit, which grows with the story, applies. Worker fiber.
+bool bankCreditSupported(std::string* why = nullptr);
+Result creditBank(int64_t amount, int64_t* before = nullptr, int64_t* after = nullptr);
+Result setBank(int64_t value, int64_t* before = nullptr, int64_t* after = nullptr);  // also repairs an account filled past its limit
 }  // namespace wallet
 // Vehicle mod parts read through the game's own code (vehmods.cpp): research for the lab command `vmod`.
 namespace vmods {
@@ -150,7 +201,20 @@ struct Info { uint64_t entity = 0, vehicle = 0; uint32_t ecs = 0; uint64_t comp 
 bool inspect(const Entity& veh, Info* out);                       // false off build 1.0.2.1
 bool slot(const Info& info, uint32_t slotHash, uint32_t* out);    // the item fitted in a slot (0: none); false without a mod component
 uint32_t kit(const Info& info);                                   // its mod kit (fittedModKitHash), 0 if unknown
+struct Part { uint64_t def = 0; uint32_t hash = 0; };             // a fitted item: the game's item def and its hash
+bool parts(const Info& info, std::vector<Part>* out);             // the parts fitted now (false: can't be read)
+bool addPart(const Info& info, uint64_t def);                     // the game's own add, no kit check (1.0.2.1 only)
+// The game's paint items (0.10.2, PR #23 by Marek-Codex): every mod item of the item database that is a paint, with
+// the slot it goes in and its colour, read once from the game (1.0.2.1 only; empty elsewhere or if it can't be read).
+struct PaintItem { uint32_t item = 0, slot = 0; uint8_t r = 0, g = 0, b = 0; };
+const std::vector<PaintItem>& paints();
+const PaintItem* nearestPaint(uint32_t slotHash, int r, int g, int b);  // the closest colour for that slot, or null
 }  // namespace vmods
+// Vehicle Mods (vehcustom.cpp, 0.10.2): live custom paint and nitrous through the game's own mod items.
+namespace vcustom {
+int buildMenu();
+void tick(double now);
+}  // namespace vcustom
 // Vehicle presets (vehpresets.cpp, 0.9.2): a police / taxi / news car is the plain model with one of the game's
 // police (taxi, news) presets applied, which puts it on that kit with its parts and livery.
 namespace vpresets {
@@ -165,6 +229,9 @@ bool supported();
 std::vector<uint32_t> possible(const Vehicle& v);   // the presets of the car's current kit
 std::vector<uint32_t> items(const Vehicle& v);      // the parts fitted now
 bool apply(const Vehicle& v, uint32_t preset);
+bool bodyless(uint32_t preset);                     // a police preset whose part list leaves the body out (0.10.0)
+// apply(), and for a bodyless preset put back the parts it took off (the body): worker fiber (waits a few frames)
+bool applyKeepingBody(const Vehicle& v, uint32_t preset);
 uint32_t kitOf(const Vehicle& v);                   // its mod kit (logs), 0 if unknown
 uint32_t matchParts(const Vehicle& v, const std::vector<uint32_t>& candidates, const std::vector<uint32_t>& parts);  // applies each in turn
 std::string encode(const Setup& s);                 // vehicles.txt's 4th column
@@ -183,6 +250,34 @@ bool& enabled();                          // Vehicle Spawner > No Trackers (on b
 std::string status(const Vehicle& v);     // "None", "Fitted", "?" (can't be read), "" (no vehicle)
 bool presetHasTracker(uint32_t preset);
 }  // namespace vtrackers
+// No Key Needed (nokey.cpp, 0.10.1, Gamen0ut #54): spawned cars start without the Key Cloner (lock state 1, immobilizer
+// bits cleared). UI fiber only (vehicles::tick, menu actions).
+namespace vnokey {
+bool supported();
+bool unlock(const Vehicle& v);      // the car you're in, now (Vehicle Options > Unlock (No Key))
+void watch(const Vehicle& v);       // a new spawn: unlocked on the next tick, again 1 s and 4 s later
+void tick(double now);
+bool& enabled();                    // Vehicle Spawner > No Key Needed (on by default)
+}  // namespace vnokey
+// Fuel (fuel.cpp, 0.10.1, Gamen0ut #54): Refuel and Infinite Fuel for the vehicle you're in. UI fiber only.
+namespace vfuel {
+bool supported();
+bool read(const Vehicle& v, float* capacity, float* level);
+std::string status(const Vehicle& v);  // "73%", "?" (can't read), "" (no vehicle)
+bool refuel(const Vehicle& v);
+bool& infinite();                      // Vehicle Options > Infinite Fuel
+void tick(double now);
+}  // namespace vfuel
+// Auto Drive (autodrive.cpp): the vehicle you drive takes you to the waypoint, a saved location or a named place, or
+// cruises around (Vehicle Options > Auto Drive).
+namespace vautodrive {
+int buildMenu();
+void start();  // to the waypoint
+void stop();
+void toggle();
+bool active();
+void tick(double now);  // UI fiber, every frame: the hotkey, and stops it on arrival or when you take over
+}  // namespace vautodrive
 namespace vehicles {
 int buildSpawner();
 int buildOptions();
@@ -198,8 +293,24 @@ void spawnNamed(const std::string& nameOrKey);  // the Ped Spawner path: model n
 // (a_m_m_beach_00 -> a_m_m_beach_01). dir +1 / -1. Only models the game accepts are returned.
 bool outfitVariant(uint64_t key, int dir, uint64_t* out, std::string* outName);
 std::string nameOf(uint64_t key);  // model name if it's in the lists, else "0x..."
+void playAs(const Ped& ped);       // Play as this NPC (a job): says why not, or who you are now
+bool isLookSaved(uint64_t model, int index);     // Saved Character Looks (0.10.1, woxa99's pull request #20)
+void toggleSavedLook(uint64_t model, int index); // star or unstar look `index` of a model (saved_character_looks.ini)
+Ped clothingCandidate();                         // Select Nearest Ped: the person you face within 10 m, else the nearest within 40 m
 }  // namespace peds
-namespace npc       { int buildMenu(); void tick(double now); void drawHud(); void reset(); }
+// Playing as an animal (animals.cpp, 0.10.0): attack, jump, call and bird flight for an animal you became in Peds.
+namespace animals {
+void tick(double now);
+bool controlling();               // the ped you control is an animal
+bool on();                        // Animal Controls switched on
+void attack();
+void jump();
+void sound();
+void takeOff();                   // birds: take off, or land when in the air
+void becameAnimal(const Ped& me); // worker fiber, after a model change: its animal weapon, a word about water
+void rows(ui::Menu& m);           // the Animal Controls rows
+}  // namespace animals
+namespace npc       { int buildMenu(); void tick(double now); void drawHud(); void reset(); void select(const Ped& p); Ped selected(); void reloadScenarios(); }  // select / selected: the inspector's ped; reloadScenarios: addons came or went
 // Weather (weather.cpp, 0.9.2): forced now and persistent; Keep also stops the game's weather update.
 namespace weather   { void addItems(int menu); void apply(int i); bool applyName(const std::string& name); void logState(const char* tag); void snowLab(float v); void snowLevelLab(float v); void dumpTypes();
                       void backToNormal(); void reset(); void tick(double now); }
@@ -248,13 +359,18 @@ std::vector<std::string> ids(const std::string& category);  // every id, or thos
 // lab tpcheck: teleport to each place of a category (part of its name, "" for all; or one id), stand 1.5 s, and log
 // whether you landed and stayed on top. Worker fiber only. Returns the summary line.
 std::string check(const std::string& category, int first, int count);
+// Places whose name or area contains `query` (all when empty), nearest `from` first, at most `max` (Auto Drive).
+struct Place { std::string name; Vector3 pos; };
+std::vector<Place> find(const std::string& query, const Vector3& from, size_t max);
 }  // namespace locations
 namespace bookmarks {
 int buildMenu();
 void load();
 void rememberSpot();  // call right before a teleport of the player: Undo Last Teleport comes back here
 void undo();          // Undo Last Teleport
+void tickHotkeys();   // UI fiber, every frame: the Teleport to Waypoint and Undo Last Teleport hotkeys
 void forgetLastSpot();  // the teleport didn't happen after all (you were put back): drop its undo entry
+std::vector<locations::Place> list();  // your saved spots, in order (Auto Drive)
 }  // namespace bookmarks
 // Teleports that land you safely (teleport.cpp): you're held still while the spot's collision streams in, put on the
 // ground (or the water surface), and watched for a moment in case you sink through. Everything that crosses the map
@@ -289,7 +405,13 @@ void tick(double now);      // UI fiber, every frame: the watch after a landing
 namespace bodyguards {
 inline bool isBodyguard(const Entity& e) { return isBodyguard(toHandle(e)); }
 }  // namespace bodyguards
-namespace settingsm { int buildMenu(); void load(); void save(); }
+namespace settingsm {
+int buildMenu();
+void load();
+void save();
+void rebindHotkey(ui::Hotkey h);        // press the new key for h (Esc cancels), as in Menu Settings > Hotkeys
+std::string hotkeyValue(ui::Hotkey h);  // "End", "F4 (auto)", "Press a key...", "-" (none)
+}  // namespace settingsm
 namespace selftest  { void tick(double now); }
 namespace lab       { void tick(double now); }
 namespace anims     { int buildMenu(); }  // scenario animations (animations.cpp)
@@ -323,6 +445,37 @@ int buildMenu();
 void tick(double now);
 void testWear(uint32_t id);  // lab: the menu's wear path
 void testRemove(uint32_t id);  // the menu's take-off path (simulator)
+// Clothing for any ped (0.10.0, GitHub issue #1): the Ped Clothing page, and whose clothes it changes.
+int pedClothingMenu();
+void pedClothingFor(const Ped& p, const std::string& who);  // who: shown name ("" = the model's name)
+// The live pages' jobs on a given ped (lab, simulator): each posts a job, like the rows.
+void testPedWear(const Ped& p, uint32_t id);
+void testPedTakeOff(const Ped& p, uint32_t id);
+void testPedStrip(const Ped& p);
+void testPedRestore(const Ped& p);
+void testPedKeep(const Ped& p, bool on);
+bool testPedSaveOutfit(const Ped& p, int slot);
+std::string testPedOutfitValue(const Ped& p, int slot);  // outfit slot `slot` as saved in outfits.ini ("" none)
+void testSelfWearOutfit(int slot);                        // Wear Outfit on you, from the Wardrobe as a model
+void testPedWearOutfit(const Ped& p, int slot);
+void testDressLikeMe(const Ped& p);
+int testPedState(const Ped& p, int what);  // 0 saved pieces (-1 none), 1 pieces Kerosene put on, 2 peds with state
+void testPedLook(const Ped& p, int index);  // Character Looks: look `index` of its model on the ped (posts the job)
+// Saved NPCs (Peds, 0.10.1): people saved with their model and exact outfit, the Outfits way, in Kerosene\saved_npcs.ini.
+constexpr int kSavedNpcs = 20;
+bool saveNpc(const Ped& p, int slot, std::string* what);  // worker fiber (waits); slot 1..20; what: who and what was saved, or why not
+uint64_t savedNpcModel(int slot);                          // 0: the slot is empty
+std::string savedNpcSummary(int slot);                     // "Name: 12 pieces", "" when empty
+std::string savedNpcLabel(int slot);                       // "Name, look 12" for the row's value, "" when empty
+void dressSavedNpc(const Ped& p, int slot);                // worker fiber: p (of the slot's model) in the saved outfit
+void becomeSavedNpc(int slot);                             // worker fiber: you become the slot's model, in its outfit
+bool clearSavedNpc(int slot);                              // empties the slot (false: saved_npcs.ini couldn't be written)
+void wearCharacterLook(const Ped& p, int index);  // worker fiber: look `index` of p's model on p (Character Looks)
+void becomeInLook(uint64_t model, int index);     // worker fiber: you become `model`, in its look `index`
+void becomeCopyOf(const Ped p);                            // worker fiber: you become a copy of p (its model and outfit); p stays
+int testPedLastLook(const Ped& p);          // the look Kerosene last put on it (-1 none since)
+std::string testStoryOutfit();                         // what Save Current As Outfit saves for Jason / Lucia
+void testApplyStoryList(const std::string& list);      // Wear Outfit with that list (posts the job)
 }
 // The live look of any ped through the game's MetaPed code (metaped.cpp, 0.9.2, issue #13): its component categories,
 // and clothes off the ped you control. Build 1.0.2.1 only: signature-checked, every call guarded, off after a fault.
@@ -352,14 +505,89 @@ bool dress(const Ped& p, const std::vector<uint32_t>& items, std::string* why = 
 bool remove(const Ped& p, const std::vector<uint32_t>& categories, std::string* why = nullptr);
 StripResult plan(const std::vector<uint32_t>& categories, bool bodyKnown = false);  // what would come off (requested, base, leftOn): no game calls
 StripResult strip(const Ped& p, bool bodyKnown = false);              // worker fiber (waits ~4 s): every clothing category off, then checked
+// One piece onto any ped (0.10.0, GitHub issue #1): the game's 12-byte item key for that ped's body, loaded, then put on.
+struct PieceKey { uint64_t lo = 0; uint32_t hi = 0; int gender = -1; };
+bool canWear(std::string* why = nullptr);
+// pack 0: the item's default pack (0x44E21C90); another pack keeps a piece from the game's own packs.
+bool pieceKey(const Ped& p, uint32_t item, PieceKey* out, std::string* why = nullptr, uint32_t pack = 0);  // false: no such piece for this body
+// Every piece on the ped: its item and category, and its key when the game's record of it holds a valid one (keyAt >= 0).
+struct Worn { uint32_t item = 0, cat = 0; uint64_t def = 0; PieceKey key; int keyAt = -1; };
+bool worn(const Ped& p, std::vector<Worn>* out, std::string* why = nullptr);
+bool removeItem(const Ped& p, uint32_t item, std::string* why = nullptr);  // one piece off by its item (RemoveMetaPedItem), any ped
+int bodyGender(const Ped& p);              // the gender value the game builds this body's item keys with (-1 unknown)
+uint64_t pedObject(const Ped& p);          // the ped's object (CPed*) from its reference; 0 when unknown (Body Shape)
+bool bodyPart(uint32_t category);          // body layers, head, eyes, teeth, lashes, nails, a story model's skin tone and make-up: never listed or taken off
+bool hair(uint32_t category);              // hair and beards (a ped's own hair may have no key: only replaced, never just taken off)
+bool listable(uint32_t category);          // clothing, accessories, hair and beards: a piece in it can be listed and taken off without baring the body
+bool covers(uint32_t category);            // clothing that covers the body (only taken off a ped with a body under it)
+int itemFits(uint32_t item, int gender);   // 1: the item has a version for that body (the game's key builder), 0 no, -1 unknown
+int pieceLoaded(const PieceKey& k);                                  // 1 loaded, 0 not yet, -1 unavailable
+bool requestPiece(const PieceKey& k, std::string* why = nullptr);    // ask the game to load it (nothing waits in the game)
+bool wearPiece(const Ped& p, const PieceKey& k);                     // a loaded piece on, through the game's script command
+void removePiece(const Ped& p, uint32_t item);                       // an item off, through the game's script command
+bool hasBody(const std::vector<uint32_t>& categories);               // both body layers (basetops + basebottoms, or a story model's bodyuppers + bodylowers)
 std::string name(uint32_t category);          // "tshirts", or the hash
 std::string list(const std::vector<uint32_t>& categories);
 }  // namespace metaped
+// Body Shape (bodyshape.cpp, 0.10.0, Wardrobe > Body Shape): Jason's and Lucia's body sliders, size, face shape, clothes
+// fit and bounce. From the Modmee Character Editor by Modmee (with its author's permission), built on the research of
+// KLVS and Z-ROX; the body controls' names from SixNG by holdmysocks. Build 1.0.2.1 only, every call guarded.
+namespace bodyshape {
+int buildMenu();                       // the Body Shape page (linked from the Wardrobe)
+bool supported(std::string* why = nullptr);
+void tick(double now);                 // UI fiber, every frame: holds what is set (nothing when nothing is)
+void off();                            // Unload Kerosene: the character's own body back, settings saved
+void shutdown(bool processExit);       // DllMain detach: our pose callbacks off (no game calls; waits unless the game is exiting)
+void simSet(bool on, int who);         // the simulator only: the menu acts as if the game were there (who 0 Jason, 1 Lucia)
+}  // namespace bodyshape
+// Character looks (looks.cpp, 0.10.0, pull request #26 by dschmidt10): any ped in one of its own model's looks
+// (outfit:<model>#look=N), including looks the game never picks at random (cs_mandy's look 1). Build 1.0.2.1 only:
+// signature-checked, every call guarded, off after a fault.
+namespace looks {
+enum class Result { Done, Unsupported, NoPed, NoLooks, NoSuchLook, NotLoaded, Refused, Faulted };
+const char* text(Result r);
+bool supported(std::string* why = nullptr);
+// The ids of the looks of p's model, in the game's order (look 0 first); read once per model. Empty: none of its own.
+bool list(const Ped& p, std::vector<uint32_t>* ids, std::string* why = nullptr);
+int count(const Ped& p, std::string* why = nullptr);                // how many; -1 when they can't be read
+Result wear(const Ped& p, int index, std::string* why = nullptr);  // worker fiber: waits (up to ~8 s) until it's on
+// The looks of p's model whose files are in now (worn by a ped near you, or put on lately): the ones worth trying first.
+bool loaded(const Ped& p, std::vector<int>* indices, std::string* why = nullptr);
+}  // namespace looks
 // One Kerosene per game (instance.cpp): copies of Kerosene in the same game elect one that runs; the others wait.
+// Addons (addons.cpp, 0.10.0, pull request #30 by NaVAWU): other plugins that add pages to the menu through
+// include\kerosene_addon.h.
+namespace addons {
+struct Module {
+    KeroseneAddonInfoFn info;
+    KeroseneAddonInitFn init;
+    KeroseneAddonShutdownFn shutdown;  // may be null
+    uint64_t base;                     // module base address: one addon per module
+    std::string file;
+};
+int buildMenu();                         // the Addons page
+bool load(const Module& m);              // UI fiber: info, then init; false if the addon was rejected
+void tick(double now, float dt);         // UI fiber, every frame: the addons' tick functions
+void reap(const std::vector<uint64_t>& present);  // addons whose module is no longer loaded are switched off
+#ifdef _WIN32
+void found(HMODULE m, const std::wstring& path);  // the module scan: loads m if it exports kerosene_addon_init
+#endif
+void shutdown();                         // Kerosene is unloading: call every addon's shutdown
+void entitySpawned(int kind, uint64_t model, const Entity& e);  // a ped (KEROSENE_ENTITY_PED) or vehicle Kerosene created; any fiber
+void playerModelChanged(uint64_t from, uint64_t to);          // any fiber
+std::vector<std::string> dataLines(int kind);                  // lines of active addons: 0 vehicles, 1 peds, 2 scenarios, 3 locations
+std::vector<std::pair<std::string, std::string>> themeSources();  // active addons: {id, name}
+void event(uint32_t type);                                       // an event without data (KEROSENE_EVENT_*); any fiber
+void teleported(Vector3 at, bool water);                         // any fiber
+void readSettings(const util::Ini& ini);   // settings.ini: addons_enabled, addon_job_cap, addon_disabled
+void writeSettings(util::Ini& ini);
+}  // namespace addons
 namespace instance {
 bool waitForTurn();          // UI fiber, before anything else: returns once this copy runs the game (WAITs meanwhile)
 bool heartbeat(double now);  // UI fiber, every frame: false when another copy took the game over (then wait again)
 bool owner();                // this copy runs the game
+bool otherCopyOwns();        // any thread: another copy runs the game now (a hot reload's new copy)
+void rescan();               // UI fiber: look for new plugins now
 void release();              // DllMain detach: give the game back
 std::string status();        // Diagnostics
 }  // namespace instance

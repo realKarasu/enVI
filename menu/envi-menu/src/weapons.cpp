@@ -22,6 +22,9 @@
 //  * Impact effects: IS_PED_SHOOTING, then a synchronous line probe from the camera along its aim
 //    (START_EXPENSIVE_SYNCHRONOUS_SHAPE_TEST_LOS_PROBE + GET_SHAPE_TEST_RESULT, checked in game: status 2,
 //    hit flag, end point, entity) and ADD_EXPLOSION / START_SCRIPT_FIRE / teleport / delete / push at the hit.
+//
+// Translations (0.10.0): weapon and category names in the selected language, by xuanwoa (github.com/xuanwoa, pull
+// request #15).
 #include "kerosene.h"
 
 #include "weapons_default.inc"
@@ -765,12 +768,13 @@ int buildMenu() {
     ui::get(g_catMenu).rebuild = [](ui::Menu& m) {
         validate();
         if (g_cat < 0 || g_cat >= int(g_catNames.size())) return;
-        m.title = g_catNames[size_t(g_cat)];
-        const std::string cat = m.title;
+        const int catIndex = g_cat;
+        const std::string cat = g_catNames[size_t(catIndex)];
+        m.title = i18n::name("category", cat, cat);
         for (const Weapon& w : g_all) {
             if (groupName(w.group) != cat) continue;
             const uint32_t h = w.hash;
-            const std::string nm = w.name;
+            const std::string nm = i18n::nameHash("weapon", h, w.name);
             m.action(nm, util::fmt("Put the %s (0x%08X) in your hands, with full ammo. If that kind is full (2 long guns, 2 handguns, 1 melee), it replaces one of them; nothing is dropped.", nm.c_str(), h), [h, nm] {
                 jobs::post(("Giving " + nm).c_str(), [h, nm] {
                     if (give(game::me(), h, true)) { g_bodyAt = -1; util::notify("%s", nm.c_str()); }

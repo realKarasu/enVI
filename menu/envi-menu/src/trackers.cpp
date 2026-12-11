@@ -65,13 +65,14 @@ void removeAll(const Vehicle& v, uint32_t seen) {
     vh::invoke<void>(kRemovePart, v, uint64_t(kSlot));
 }
 
-// A tracker-free preset for this car: one of its own kit's (keeps its look closest), else any of its model's.
+// A tracker-free preset for this car: one of its own kit's (keeps its look closest), else any of its model's. Never
+// one the game draws without a body (vpresets::bodyless) for a plain car.
 uint32_t cleanFor(const Vehicle& v, uint32_t salt) {
     std::vector<uint32_t> c;
-    for (uint32_t p : vpresets::possible(v)) if (cleanPreset(p)) c.push_back(p);
+    for (uint32_t p : vpresets::possible(v)) if (cleanPreset(p) && !vpresets::bodyless(p)) c.push_back(p);
     if (c.empty()) {
         const uint32_t m = util::joaat(nameOf(v).c_str());
-        for (const ModelPreset& mp : kModelClean) if (mp.model == m) c.push_back(mp.preset);
+        for (const ModelPreset& mp : kModelClean) if (mp.model == m && !vpresets::bodyless(mp.preset)) c.push_back(mp.preset);
     }
     return c.empty() ? 0 : c[salt % c.size()];
 }
@@ -151,7 +152,6 @@ void tick(double now) {
                     j.at = now + 0.25;
                 }
             } else {  // step 1: after a removal (and maybe a preset change)
-                if (j.swaps) ENTITY::SET_ENTITY_VISIBLE(j.v, TRUE);  // a kit change swaps body parts in (as applySetup)
                 if (l.known && !tracked) {
                     if (j.loud && !j.told) util::notify(j.swaps ? "Tracker removed from %s (now on a tracker-free preset)" : "Tracker removed from %s", j.label.c_str());
                     j.told = true;

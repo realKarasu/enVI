@@ -160,3 +160,135 @@ sharing a place on the body (wardrobe.cpp `placesOf`: top, legs, outer, vest, br
 the top, a top doesn't replace the bra).
 Underwear (16:46, asked for): Take Off Everything and Stay Undressed now take `undies`, `bras`, `lingerie` and `swimsuit`
 (with alt / proxy) off too, as clothing (only on a ped with a body under it, or Jason / Lucia). The body layers stay.
+
+## 0.10.0 (2026-12-08): clothing on any ped (GitHub issue #1, nvianin's path)
+
+nvianin (issue #1) described a CMetaPed load-and-equip path they tested under larp on 1.0.2.1, for NPCs and spawned
+peds. Checked against game_scarlett_master.exe 1.0.2.1 (capstone, `tools/re/wardrobe` scripts) before any code:
+
+- **0x02F800E0 is the game's own StreamAndEquipItem** `(CPed*, u32 item, u32 pack, void* extra or null)`, and it is
+  nvianin's path step for step: gender = 0x04EAD9E0(model info +0x264) ^ 1, i.e. the field is neither 0 nor
+  0xF6A70676; **0x01A67930** BuildItemKey(key, item, gender, pack) (writes item +0, pack +4 (0 -> default 0x44E21C90),
+  (gender << 4) | 1 at +8, 0x00 0x03 at +9 / +10, 0xFF at +11; an unknown item zeroes the key); then **key[10] = 0x0F**
+  (every LOD: nvianin's "LOD / stream mask" is the game's own line at 0x02F80124). If 0x019E4DD0 (IsMetaPedAssetResident)
+  says it's loaded, DirectEquipItem **0x019E4E60** `(CPed*, key*, u8 mode 1, u64 0, Delegate*, Delegate*)` with empty
+  delegates; otherwise **0x007A0E80** RequestMetaPedAsset `(key* out, const key*, u32 0, const float pos[4],
+  Delegate*, Delegate*)` with delegates whose completion equips later. 0x007A0E80 copies the two delegates as 32-byte
+  blocks (args 5 and 6) and passes pos on: 16-byte aligned (nvianin: vmovaps at 0x00B46DFC). out = the key if taken,
+  else the game's invalid key.
+- nvianin's GetMetaPedComp **0x050A16E0** is a copy of 0x00FE83B0 (the MetaPed lookup Kerosene already uses: same
+  globals at 0x0ABBEECC). The ped pool at 0x0ABB6918 is the one 0.9.2's dressing reads.
+- Two script commands sit on top of the same routines, and need no script callback:
+  - **`_0x33E80177B03DA5B6` (Ped, key bytes 0-7, key bytes 8-11, BOOL) -> BOOL** (impl 0x03EB8F90, 5 argument cells):
+    resolves the ped from its reference (0x0526E340), checks the key (0x00369730), calls 0x019E4E60 with mode 2 - flag
+    (TRUE: 1, as 0x02F800E0) and empty delegates, then records the piece in the ped's look record (0x012E8B80).
+  - **`_0xD91AA37E72B91618` (Ped, item)** (impl 0x03E99E20): finds the item for the ped's type (0x00065FB0) and calls
+    RemoveMetaPedItem **0x019E50C0** (ecs handle, item, 0); a bundle goes through 0x027AB790.
+  - `_0xAAB1DA038E5C18C0` (Ped, item, style, callback, int) builds the key and requests it, but takes a script callback
+    (0x05DC2E70): not usable from a plugin.
+- 0x019E4E60 -> 0x02778520 refuses a ped without a draw proxy (+0x28), needs the piece loaded (0x02778940) and queues
+  the change as a job holding the ped's pool handle (the game's own lifetime handling).
+
+What Kerosene does (metaped.cpp `pieceKey` / `requestPiece` / `pieceLoaded` / `wearPiece` / `removePiece`, wardrobe.cpp
+`wearOnPed`): the key as 0x02F800E0 builds it; if not loaded, 0x007A0E80 with empty delegates (0x02F800E0's own
+fire-and-forget form), asked again every second and polled every frame for up to 6 s; the categories the piece
+replaces taken off with 0x027AB720 (clothing only on a ped with both body layers or a story character, accessories and
+hair always; the wardrobe category's `kParts`); then `_0x33E80177B03DA5B6`. Nothing is left waiting inside the game:
+StreamAndEquipItem's async completion (and so the teardown crash nvianin hit at 0x04FAF65F when an AI ped streamed
+out) isn't used, and the script command finds the ped again at the moment of the call or does nothing. Pieces Kerosene
+put on are remembered per ped and come off with `_0xD91AA37E72B91618`. Guards: build stamp and image size, the first
+bytes of 0x01A67930, 0x019E4DD0 and 0x007A0E80, both natives present, every call under SEH (a fault switches it off).
+
+Log lines: `wardrobe: NAME on PED: key LO HI gender G, loaded in S s (N requests), took off [cats], look A -> B
+components, changed|UNCHANGED`; failures name the step (`no key`, `request refused`, `not loaded after 6.0 s`, `the
+game refused it`).
+
+In-game check:
+1. NPC Inspector: select a nearby ambient ped, Clothing > Hats & Caps > any cap. Expect the cap within about a second
+   and the log line ending `changed`. Then a T-shirt: the ped's top is replaced.
+2. Put On by Kerosene > the cap: it comes off (`took ... off ...: changed`).
+3. Peds > spawn a ped, select it (Select Aimed Ped or the scan), dress it; then become a model in Peds and use
+   Wardrobe > Clothing For This Model.
+4. Take Off Everything on the selected ped: as for you (accessories only on a model with no body under its clothes).
+5. Unknowns to watch: whether the catalog (Jason's and Lucia's pieces) fits ambient bodies (UNCHANGED lines say no),
+   and which gender value is male (the key's +8 byte is logged).
+
+## 0.10.0, second pass: one wardrobe for any ped, and the full catalog
+
+**The catalog is complete.** Reports said the Wardrobe "only lists owned items". The game's item catalog
+(`pack/story000/story000.rpf/data/itemdatabase/catalog_sp.rpf/catalog_sp.zmt`, 27,114 items) has two clothing
+classes, named by joaat: `clothing` (0xC2286F01, 4,859 items) and `cosmetic` (0xB9B40A57, 1,452): the 6,311 items in
+`wardrobe_catalog.inc`. The other classes are `vehiclemod` (14,401), `weapon_mod` (1,555), `document`,
+`collectible`, `consumable`, `vehicle`, `weapon`, `Property`, `Ammo` and a few unnamed ones; only `clothing`,
+`cosmetic` and an unnamed 63-item class (0x89AAD2B0, body presets, no clothing types) carry the gender tags. The
+other catalogs in that folder are shop, price, awards, unlocks and rank tables. The cause was the Wardrobe's own
+switch: Wardrobe Items Only started on (`g_ownedOnly = true`). It starts off now. (vicerpf's recursive `ls` of the
+20 GB story000.rpf stops with a bus error on a mounted drive; listing it without `-r` and `cat` of the one path work.)
+
+**What a ped wears, by item** (game_scarlett_master.exe 1.0.2.1):
+- RemoveMetaPedItem **0x019E50C0** `(u32 ecs handle, u32 item, u32 hide proxy)`: MetaPed object (0x00FE83B0), default
+  flags (0x04E59150 +0x2A), then 0x039989B0 (meta, item, flags, hide), which walks the component list at meta +0xC8
+  (count +0x98, blocks +0xA0: the same list as +0x160 / +0x168 from the MetaPed object) with 0x027A9BC0 and matches
+  **definition +0x50 == item**; the removed record is the 0x14 bytes at the pointer in **entry +8**. Then the look's
+  rebuild (0x02798B60) and, with hide set, HideProxyDrawable 0x039985D0. The script command `_0xD91AA37E72B91618`
+  ends here too, but only for items in the item database for the ped's type, so an NPC's own pieces need the direct call.
+- So every component gives its item (+0x50), category (+0x54) and, in its record, its 12-byte key. Kerosene takes a key
+  from the record only when the item at its start matches and byte 11 is 0xFF (it scans the first 0x20 bytes).
+  Byte 8 is (gender << 4) | 1 (0x01A67930), byte 9 gets 0x04 from 0x007A0E70, byte 10 is the LOD mask.
+- 0x0384FA70 (dress from the archetype outfit) needs a persistent character: there's no "dress this NPC in its default
+  outfit" call, so Put Clothes Back restores the look Kerosene saved before its first change.
+
+**What Kerosene does** (wardrobe.cpp "One wardrobe for any ped", metaped.cpp `worn` / `removeItem` / `bodyGender`):
+Wardrobe while you're a model (`game::basePed() != me`), NPC Inspector > Clothing and Peds > Spawner > Clothing open
+the same rows on the ped's live look: Wearing Now (pieces grouped by item, body and face left out), Clothing and Hair &
+Body (the key, loaded, what it covers off, put on), Take Off Everything, Stay Undressed (NPCs: every 0.4 s while on),
+Put Clothes Back (removes what wasn't in the saved look, loads the missing pieces together and puts them on), Outfits
+(`outfits.ini` `model.NAME_N` = keys `LO:HI`), Dress Like Me / Dress Me Like This Ped (a key made for the other body is
+built again for this one, same item and pack; pieces with no version are reported). The ped's gender is read once per
+ped, category counts once per gender, and per-ped state (keyed by handle, checked against the model) is dropped every
+2 s when the ped is gone.
+
+Lab: `mped items` logs every piece on you: item, category, definition, the key from its record (or NONE) and where in
+the record it was found. In-game check: as a model from Peds, `mped items`; every catalog piece should show a key at
+record +0 (else Put Clothes Back falls back to the catalog's key for the piece).
+
+### In game (09:50-09:57): unowned pieces for Lucia, hair colours on an NPC
+- Lucia, unowned pieces: `give item ...: frame 0 status 5`, `wardrobe: give ... -> 1`, then the piece never appears in
+  the wardrobe ("the game wouldn't add"). Now: the piece goes on her live look (wearOnPed on the story ped), the wardrobe
+  pieces it replaces are unworn in the wardrobe, and the item is remembered for the session (no second 2 s give).
+- G F M Fap 02, "hair colours" (they were Facial Hair & Brow Color items: catalog type 0x46495AE7, a single component of
+  type 0x104DDB0A, the tint type that 0x027C65E0 (native `_0x18BF4B8DCC2DA693`) treats apart): each one added a component
+  (22 -> 23 -> 24 ...) and none replaced the last. Now, after a piece goes on, the other pieces in the categories it went
+  into are removed by item (covering clothing only over a body), and the log line says `went into [...] replaced [...]`.
+  The ped's own hair isn't a catalog hairstyle; a colour on it is reported (put a Hairstyles piece on first).
+- Six colours had no key for her body ("the game has no such piece for this body"): cosmetics carry no gender tag, so
+  the lists now ask the key builder (0x01A67930, no ped needed) once per body type which pieces have a version
+  (`wardrobe: N of 6311 catalog pieces have a version for body G`). Body 0 = female in game.
+
+## Story models' bodies, and Wearing Now (0.10.0, 2026-12-08)
+
+cs_mandy (in game under larp): Take Off Everything said "no body under its clothes" and only took her accessories,
+and Wearing Now listed her skin parts (taking one off left a hole). Her look has neither basetops nor basebottoms; its
+categories are mostly in no category table. Hashing candidate names found: bodyuppers 3817131D and bodylowers 44925BFD
+(her body layers), skintone 2B7F9BC8, brows 7C50AD43, browscolor BC5D1108, lashes 83A664E7, lashescolor BB5A1E47,
+haircolor 83BC550A, makeuplipstick 9F7CE58F, makeupeyeshadow 8CBFFD53, makeupeyeliner 424F80A0, eyecaps F87BA513,
+fingernails B7F3ECA1. Still unnamed in her look: E52A2D00 6DD0C267 B9CB66E9 127BFC6A 767601EE E740422F 7BEA1930
+90DCC65A 7FEA21F5 1BF7ABF8 3D021A99 5CD3731A 0FB7213C B3024C9F. metaped.cpp now counts bodyuppers + bodylowers as a
+body, treats the rest as body parts, and Wearing Now only lists clothing, accessory, hair and beard categories, catalog
+pieces and pieces Kerosene put on. Her own pieces have no key in their records ("34 pieces, 0 with their own key"), so
+Put Clothes Back puts her back into her own look (matched against the pieces of looks Kerosene has put on) instead.
+
+## Outfits for any ped (0.10.0, 2026-12-08)
+
+No ped outfit was ever kept: outfitKey was `model.` + the shown name in lower case ("model.cs mandy_1"), and
+saveOutfits drops keys with a space (a guard from the 0.4.0 header bug), so the value was lost when the file was
+written. The simulator's test ped wasn't in the lists (its key was "0x..."), which hid it. Keys are now the model's own
+name; the old key is read as a fallback. Wearing an outfit is now a difference against piecesOn (listable categories,
+catalog and Kerosene's pieces), with hair and, on a ped with no body, covering clothes only removed once replaced. A
+story model's pieces have no key in their records, so an outfit stores its character look (learned from the pieces
+each look Kerosene put on) plus the keyed extras and the look pieces that were off. Jason / Lucia outfits store
+`live:ID` for the pieces on the live look only.
+
+Later the same day: outfits are ten slots for any model (`slot.N = model|outfit`), shown on every Outfits page; one of
+another model makes you that model (game::setPlayerModel) or swaps the NPC for a new ped of it where it stood, then
+dresses it. Per-model entries from earlier builds move into free slots when an Outfits page opens.

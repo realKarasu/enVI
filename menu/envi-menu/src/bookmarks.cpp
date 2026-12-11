@@ -88,6 +88,18 @@ void rememberSpot() {
 
 void undo() { undoTeleport(); }
 
+void tickHotkeys() {
+    if (ui::textInputActive() || ui::capturingKey()) return;
+    if (ui::keyPressed(ui::hotkey(ui::Hotkey::Waypoint))) waypoint();
+    else if (ui::keyPressed(ui::hotkey(ui::Hotkey::UndoTeleport))) undo();
+}
+
+std::vector<locations::Place> list() {
+    std::vector<locations::Place> out;
+    for (const Mark& m : g_marks) out.push_back({m.name, m.pos});
+    return out;
+}
+
 void forgetLastSpot() {
     if (!g_undo.empty()) g_undo.pop_back();
 }

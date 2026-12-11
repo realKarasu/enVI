@@ -263,7 +263,7 @@ void tick(double now, float dt) {
 
     Ped p = game::me();
     if (!p.valid()) return;
-    blockGameInput(VH_BLOCK_KEYBOARD);  // WASD must not walk the character
+    pads::block(VH_BLOCK_KEYBOARD);  // WASD must not walk the character
     ENTITY::FREEZE_ENTITY_POSITION(p, TRUE);
     move(dt);
 

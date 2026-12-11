@@ -9,6 +9,9 @@
 //  - Fix Last Location saves where you really are as that place's exact spot (locations_fixes.txt, with height),
 //    and every fixed place also calibrates the rest: one fix shifts all positions, two or more far apart fit a
 //    shift + scale + rotation (least squares), so a handful of fixes corrects the whole map.
+//
+// Translations (0.10.0): place, region, district and category names in the selected language, by xuanwoa
+// (github.com/xuanwoa, pull request #15).
 #include "kerosene.h"
 
 #include <map>
@@ -37,6 +40,7 @@ int g_root = -1, g_regionsMenu = -1, g_subMenu = -1, g_catsMenu = -1, g_list = -
 std::wstring dataPath() { return util::dataDir() + L"locations.txt"; }
 std::wstring fixesPath() { return util::dataDir() + L"locations_fixes.txt"; }
 bool hasFlag(const Loc& l, const char* f) { return l.flags.find(f) != std::string::npos; }
+std::string displayName(const Loc& l) { return i18n::name("location", l.id, l.name); }
 
 Vector3 target(const Loc& l) {
     if (l.fixed) return game::vec(l.fx, l.fy, l.fz);
@@ -99,7 +103,7 @@ bool go(int i) {
     teleport::Request r;
     r.to = target(l);
     r.mode = (l.fixed || l.z > 1.f) ? teleport::Mode::Exact : teleport::Mode::Ground;  // a checked spot, or find the ground
-    r.label = l.name;
+    r.label = displayName(l);
     if (!teleport::go(r)) return false;
     g_last = i;
     addRecent(i);
@@ -107,8 +111,8 @@ bool go(int i) {
 }
 
 std::string describe(const Loc& l) {
-    std::string s = l.area.empty() ? l.region : l.area;
-    s += "  |  " + l.cat;
+    std::string s = l.area.empty() ? i18n::name("category", l.region, l.region) : i18n::name("location", l.area, l.area);
+    s += "  |  " + i18n::name("category", l.cat, l.cat);
     if (l.fixed) s += "  |  Exact spot (checked in game).";
     else s += g_calPoints ? util::fmt("  |  Map position, calibrated from %d checked place%s.", g_calPoints, g_calPoints == 1 ? "" : "s")
                           : std::string("  |  Approximate map position: if you land off, go to the right spot and use Fix Last Location.");
@@ -121,7 +125,7 @@ std::string describe(const Loc& l) {
 
 void addRow(ui::Menu& m, int i, const std::string& value) {
     const Loc& l = g_locs[size_t(i)];
-    m.action(l.name, describe(l), [i] { go(i); });
+    m.action(displayName(l), describe(l), [i] { go(i); });
     if (!value.empty()) m.val([value] { return value; });
 }
 
@@ -138,19 +142,19 @@ void rebuildList(ui::Menu& m) {
     std::string q = util::lower(g_search);
     switch (g_kind) {
     case SUB:
-        m.title = g_sub;
+        m.title = i18n::name("category", g_sub, g_sub);
         for (size_t i = 0; i < g_locs.size(); ++i) if (g_locs[i].region == g_region && g_locs[i].sub == g_sub) idx.push_back(int(i));
         break;
     case CAT:
-        m.title = g_cat;
+        m.title = i18n::name("category", g_cat, g_cat);
         for (size_t i = 0; i < g_locs.size(); ++i) if (g_locs[i].cat == g_cat) idx.push_back(int(i));
         break;
     case INTERIORS:
-        m.title = "Interiors";
+        m.title = i18n::tr("Interiors");
         for (size_t i = 0; i < g_locs.size(); ++i) if (hasFlag(g_locs[i], "enterable")) idx.push_back(int(i));
         break;
     case SEARCH:
-        m.title = "Search Locations";
+        m.title = i18n::tr("Search Locations");
         m.action("Search...", "Type part of a name, street or area, e.g. \"ocean beach\" or \"gas\".", [] { searchPrompt(); })
             .val([] { return g_search.empty() ? std::string("(type)") : "\"" + g_search + "\""; });
         if (q.empty()) return;
@@ -158,7 +162,7 @@ void rebuildList(ui::Menu& m) {
         if (idx.empty()) { m.info("No matches", "Nothing in locations.txt matches that."); return; }
         break;
     case NEAREST: {
-        m.title = "Nearest to You";
+        m.title = i18n::tr("Nearest to You");
         const Vector3 me = game::coords(game::mover());
         std::vector<std::pair<float, int>> d;
         d.reserve(g_locs.size());
@@ -172,13 +176,14 @@ void rebuildList(ui::Menu& m) {
         return;
     }
     case RECENT:
-        m.title = "Recent";
+        m.title = i18n::tr("Recent");
         if (g_recent.empty()) { m.info("Nothing yet", "Places you teleport to this session show up here."); return; }
-        for (int i : g_recent) addRow(m, i, g_locs[size_t(i)].sub);
+        for (int i : g_recent) addRow(m, i, i18n::name("category", g_locs[size_t(i)].sub, g_locs[size_t(i)].sub));
         return;
     }
     std::sort(idx.begin(), idx.end(), [](int a, int b) { return util::lower(g_locs[size_t(a)].name) < util::lower(g_locs[size_t(b)].name); });
-    for (int i : idx) addRow(m, i, g_kind == SUB ? std::string() : g_locs[size_t(i)].sub);
+    for (int i : idx)
+        addRow(m, i, g_kind == SUB ? std::string() : i18n::name("category", g_locs[size_t(i)].sub, g_locs[size_t(i)].sub));
 }
 
 int countIf(const std::function<bool(const Loc&)>& f) {
@@ -190,7 +195,9 @@ int countIf(const std::function<bool(const Loc&)>& f) {
 
 void load() {
     g_locs.clear(); g_regions.clear(); g_cats.clear(); g_subs.clear();
-    for (const std::string& raw : util::readLines(dataPath())) {
+    std::vector<std::string> lines = util::readLines(dataPath());
+    for (const std::string& l : addons::dataLines(3)) lines.push_back(l);  // ids "<addon id>:<id>", categories "Addon: Category"
+    for (const std::string& raw : lines) {
         const std::string line = util::trim(raw);
         if (line.empty() || line[0] == '#') continue;
         std::vector<std::string> p = util::split(line, '|');
@@ -285,6 +292,21 @@ std::string check(const std::string& category, int first, int count) {
                      category.c_str(), done, ok, water, failed, sank, ok ? int(totalMs / std::max(1, done - failed)) : 0, slowest, slowName.c_str());
 }
 
+std::vector<Place> find(const std::string& query, const Vector3& from, size_t max) {
+    const std::string q = util::lower(util::trim(query));
+    std::vector<std::pair<float, size_t>> hits;
+    for (size_t i = 0; i < g_locs.size(); ++i) {
+        if (!q.empty() && g_locs[i].key.find(q) == std::string::npos) continue;
+        const Vector3 t = target(g_locs[i]);
+        hits.push_back({std::hypot(t.x - from.x, t.y - from.y), i});
+    }
+    std::sort(hits.begin(), hits.end());
+    if (hits.size() > max) hits.resize(max);
+    std::vector<Place> out;
+    for (const auto& h : hits) out.push_back({displayName(g_locs[h.second]), target(g_locs[h.second])});
+    return out;
+}
+
 std::vector<std::string> ids(const std::string& category) {
     std::vector<std::string> out;
     const std::string c = util::lower(category);
@@ -305,17 +327,17 @@ int buildMenu() {
         for (const std::string& r : g_regions) {
             const std::string reg = r;
             const int n = countIf([&](const Loc& l) { return l.region == reg; });
-            m.link(r, g_subMenu, util::fmt("%d places, by district or town.", n), [reg] { g_region = reg; });
+            m.link(i18n::name("category", r, r), g_subMenu, util::fmt("%d places, by district or town.", n), [reg] { g_region = reg; });
             m.val([n] { return std::to_string(n); });
         }
     };
     ui::get(g_subMenu).rebuild = [](ui::Menu& m) {
-        m.title = g_region;
+        m.title = i18n::name("category", g_region, g_region);
         for (const std::string& s : g_subs[g_region]) {
             const std::string sub = s;
             const std::string reg = g_region;
             const int n = countIf([&](const Loc& l) { return l.region == reg && l.sub == sub; });
-            m.link(s, g_list, util::fmt("%d places in %s.", n, s.c_str()), [sub] { g_sub = sub; g_kind = SUB; });
+            m.link(i18n::name("category", s, s), g_list, util::fmt("%d places in %s.", n, i18n::name("category", s, s).c_str()), [sub] { g_sub = sub; g_kind = SUB; });
             m.val([n] { return std::to_string(n); });
         }
     };
@@ -323,7 +345,7 @@ int buildMenu() {
         for (const std::string& c : g_cats) {
             const std::string cat = c;
             const int n = countIf([&](const Loc& l) { return l.cat == cat; });
-            m.link(c, g_list, util::fmt("%d places, A to Z.", n), [cat] { g_cat = cat; g_kind = CAT; });
+            m.link(i18n::name("category", c, c), g_list, util::fmt("%d places, A to Z.", n), [cat] { g_cat = cat; g_kind = CAT; });
             m.val([n] { return std::to_string(n); });
         }
     };
@@ -344,15 +366,16 @@ int buildMenu() {
                 const Vector3 here = game::coords(game::mover());
                 const Vector3 was = target(l);
                 const float off = std::sqrt((here.x - was.x) * (here.x - was.x) + (here.y - was.y) * (here.y - was.y));
-                if (off > 1500.f) return util::notify("You're %.1f km from %s: go there first", off / 1000.f, l.name.c_str());
+                const std::string shown = displayName(l);
+                if (off > 1500.f) return util::notify("You're %.1f km from %s: go there first", off / 1000.f, shown.c_str());
                 l.fixed = true;
                 l.fx = here.x; l.fy = here.y; l.fz = here.z;
                 saveFixes();
                 calibrate();
-                util::notify("%s fixed (%.0f m from the map position). %d checked place%s now calibrate the rest.", l.name.c_str(), off,
+                util::notify("%s fixed (%.0f m from the map position). %d checked place%s now calibrate the rest.", shown.c_str(), off,
                              g_calPoints, g_calPoints == 1 ? "" : "s");
             })
-            .val([] { return g_last >= 0 ? g_locs[size_t(g_last)].name : std::string(); })
+            .val([] { return g_last >= 0 ? displayName(g_locs[size_t(g_last)]) : std::string(); })
             .action("Clear Fix for Last Location", "Back to its map position.", [] {
                 if (g_last < 0 || !g_locs[size_t(g_last)].fixed) return util::notify("The last location has no fix");
                 g_locs[size_t(g_last)].fixed = false;

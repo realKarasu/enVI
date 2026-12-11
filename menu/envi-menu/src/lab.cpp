@@ -35,6 +35,8 @@
 //   loadout              log every weapon on your body with its loadout kind and the game's carry class
 //   mped [strip]         the ped you control: its MetaPed component categories by name (metaped.cpp); strip does what
 //                        Wardrobe > Take Off Everything does and logs what came off, what came back and the body layers
+//   looks [$ped]         Character Looks (looks.cpp): how many looks your model (or $ped's) has, and each look's id
+//   wearlook N [$ped]    look N of your model (or $ped's) on you (or $ped) through looks::wear, then the look read back
 //   vmod [add|remove ITEM]  vehicle parts research (research\paint\NOTES.md): does your car have a mod component, what is in each slot
 //                        (read through the game's own functions and through the native); add / remove calls the fit / remove natives
 //   fow HASH [R] [STEP]  Reveal Map research (N/A, research\map\NOTES.md): SET_MINIMAP_FOW_REVEAL_COORDINATE over a square
@@ -558,18 +560,52 @@ void run(const std::vector<std::string>& lines) {
             if (!acc.empty()) util::log("lab: wlist %s", acc.c_str());
             util::log("lab: wlist char %08X male %d: %zu items", c.characterSlot, c.male, c.items.size());
         } else if (cmd == "mped") {
-            // mped [strip]: the MetaPed component categories of the ped you control, by name (issue #13), and with strip
+            // mped [strip | items]: the MetaPed component categories of the ped you control, by name (issue #13), and with strip
             // what Take Off Everything does, with its result
             std::vector<uint32_t> cats;
             std::string why;
             if (!metaped::read(game::me(), &cats, &why)) { util::log("lab: mped: %s", why.c_str()); continue; }
             util::log("lab: mped %zu components: %s", cats.size(), metaped::list(cats).c_str());
+            if (arg(1) == "items") {
+                // mped items: every piece with its item, category and the key Kerosene reads from the game's record of it
+                // (0.10.0, issue #1: checks the record layout behind Put Clothes Back and outfits on any ped)
+                std::vector<metaped::Worn> w;
+                if (!metaped::worn(game::me(), &w, &why)) { util::log("lab: mped items: %s", why.c_str()); continue; }
+                int keyed = 0;
+                for (const metaped::Worn& x : w) {
+                    keyed += x.keyAt >= 0;
+                    util::log("lab: mped item %08X %-18s def %llX key %s%016llX %08X (record +%d)", x.item, metaped::name(x.cat).c_str(),
+                              (unsigned long long)x.def, x.keyAt >= 0 ? "" : "NONE ", (unsigned long long)x.key.lo, x.key.hi, x.keyAt);
+                }
+                util::log("lab: mped items: %zu pieces, %d with a key from the game's record", w.size(), keyed);
+            }
             if (arg(1) == "strip") {
                 const metaped::StripResult r = metaped::strip(game::me(), arg(2) == "body");  // mped strip body: as for a story character
                 util::log("lab: mped strip: %s, body %d kept %d, asked [%s], off [%s], back [%s], left on [%s] %s", r.ok ? "ran" : "failed",
                           r.base ? 1 : 0, r.baseKept ? 1 : 0, metaped::list(r.requested).c_str(), metaped::list(r.removed).c_str(),
                           metaped::list(r.returned).c_str(), metaped::list(r.leftOn).c_str(), r.why.c_str());
                 if (metaped::read(game::me(), &cats, &why)) util::log("lab: mped now %zu components: %s", cats.size(), metaped::list(cats).c_str());
+            }
+        } else if (cmd == "looks" || cmd == "wearlook") {
+            // looks [$ped] / wearlook N [$ped]: Character Looks (looks.cpp, pull request #26) on you or the last ped created here
+            const bool onPed = (cmd == "looks" ? arg(1) : arg(2)) == "$ped";
+            const Ped who = onPed ? g_lastPed : game::me();
+            std::vector<uint32_t> ids;
+            std::string why;
+            if (!looks::list(who, &ids, &why)) { util::log("lab: %s: %s", cmd.c_str(), why.c_str()); continue; }
+            std::string list;
+            for (size_t i = 0; i < ids.size(); ++i) list += util::fmt("%s%zu:%08X", i ? " " : "", i, ids[i]);
+            util::log("lab: looks of %s: %zu [%s]", peds::nameOf(game::modelOf(who)).c_str(), ids.size(), list.c_str());
+            if (cmd == "wearlook") {
+                std::vector<uint32_t> before, after;
+                metaped::read(who, &before, nullptr);
+                const double t0 = util::now();
+                why.clear();
+                const looks::Result r = looks::wear(who, int(parseU64(arg(1))), &why);
+                WAIT(1500);
+                metaped::read(who, &after, nullptr);
+                util::log("lab: wearlook %s: %s%s%s after %.2f s; look %zu -> %zu components: %s", arg(1).c_str(), looks::text(r), why.empty() ? "" : ": ",
+                          why.c_str(), util::now() - t0, before.size(), after.size(), metaped::list(after).c_str());
             }
         } else if (cmd == "vmod") {
             // vmod [add ITEM | remove ITEM]: does your vehicle have a mod component, what sits in each slot (read through
@@ -617,8 +653,8 @@ void run(const std::vector<std::string>& lines) {
             std::string desc;
             for (int i = 2; !arg(i).empty(); ++i) {
                 const std::string a = arg(i);
-                if (a == "me" || a == "veh") {  // veh: the vehicle you're in (two cells, like me)
-                    Entity p = a == "me" ? Entity(game::me()) : Entity(game::vehicle());
+                if (a == "me" || a == "veh" || a == "$veh") {  // veh: the vehicle you're in, $veh: the last vcreate (two cells, like me)
+                    Entity p = a == "me" ? Entity(game::me()) : a == "$veh" ? Entity(g_lastVeh) : Entity(game::vehicle());
                     nativePush64(p.a);
                     nativePush64(p.b);
                 } else if (a == "$r") {  // the previous native's first result cell
@@ -1033,7 +1069,7 @@ void run(const std::vector<std::string>& lines) {
                 const double tnow = util::now();
                 const float dts = float(std::min(0.1, std::max(0.0, tnow - prevT)));
                 if (mode == "moverate") PED::SET_PED_MOVE_RATE_OVERRIDE(e, val);
-                else if (mode == "speed") player::runBoost(e, val);
+                else if (mode == "speed") player::runBoost(e, val, dts);
                 else if (mode == "force" && !ENTITY::IS_ENTITY_IN_AIR(e) && ENTITY::GET_ENTITY_SPEED(e) < 12.f)
                     ENTITY::APPLY_FORCE_TO_ENTITY(e, arg(5).empty() ? 4 : int(parseU64(arg(5))), game::vec(0, val, 0), game::vec(0, 0, 0), 0, TRUE, TRUE, TRUE, FALSE, TRUE);
                 else if (mode == "nudge") {
@@ -1072,10 +1108,41 @@ void run(const std::vector<std::string>& lines) {
             const Vector3 p = game::coords(game::mover());
             util::log("lab: at %.1f %.1f %.1f heading %.1f", p.x, p.y, p.z, game::heading(game::mover()));
         } else if (cmd == "bg") {
-            // bg spawn N | bg state | bg dismiss | bg enemy (an unarmed ped 12 m ahead attacks you) | bg jump M (you move M m ahead)
+            // bg spawn N | bg state | bg aim | bg esp | bg inside | bg station [wait|patrol|off] [N] | bg dismiss | bg enemy (an unarmed ped 12 m ahead attacks you) | bg jump M (you move M m ahead)
             const std::string sub = arg(1);
             if (sub == "spawn") bodyguards::spawnSquad(std::max(1, int(parseU64(arg(2)))));
             else if (sub == "state") bodyguards::logState();
+            else if (sub == "esp") bodyguards::logEsp();
+            else if (sub == "inside") bodyguards::labInside();
+            else if (sub == "station") {
+                const std::string mode = arg(2);
+                const int m = mode == "wait" ? 1 : mode == "patrol" ? 2 : mode == "off" ? 0 : -1;
+                const int n = mode.empty() || arg(3).empty() ? -1 : int(parseU64(arg(3)));
+                bodyguards::labStation(m, n);
+            }
+            else if (sub == "arm") bodyguards::labArm();
+            else if (sub == "rearm") bodyguards::labRearm();
+            else if (sub == "path") bodyguards::labPath();
+            else if (sub == "climb") {
+                // bg climb on|off|drop N; no args dumps the settings.
+                const std::string mode = arg(2);
+                const int drop = arg(3).empty() ? -1 : int(parseU64(arg(3)));
+                if (mode.empty() || mode == "on" || mode == "off" || mode == "drop")
+                    bodyguards::labClimb(mode, drop);
+                else util::log("lab: bg climb: use on|off|drop N");
+            }
+            else if (sub == "aim") {
+                int how = 0;
+                game::aimedEntity(&how, true);
+                const game::AimInfo& a = game::lastAim();
+                const auto hx = [](const Entity& e) {
+                    return util::fmt("%llX:%llX", (unsigned long long)e.a, (unsigned long long)e.b);
+                };
+                util::log("lab: bg aim: player %d free %d %s lock %d %s cone %d %s nearest %s %.1f m %.1f deg winner %d %s",
+                          game::player(), a.free ? 1 : 0, hx(a.freePed).c_str(), a.lock ? 1 : 0, hx(a.lockPed).c_str(),
+                          a.cone ? 1 : 0, hx(a.conePed).c_str(), hx(a.nearestPed).c_str(), a.nearestDist, a.nearestAngle,
+                          how, hx(a.ped).c_str());
+            }
             else if (sub == "dismiss") bodyguards::dismissAll();
             else if (sub == "trace") bodyguards::labTrace(arg(2) != "off");  // bg trace [on|off]
             else if (sub == "enemy") {
@@ -1106,10 +1173,10 @@ void run(const std::vector<std::string>& lines) {
             bookmarks::rememberSpot();
             game::teleport(e, game::vec(float(atof(arg(1).c_str())), float(atof(arg(2).c_str())), float(atof(arg(3).c_str()))));
             if (!arg(4).empty()) ENTITY::SET_ENTITY_HEADING(e, float(atof(arg(4).c_str())));  // radians
-        } else if (cmd == "vpresets" || cmd == "vpreset" || cmd == "vitems") {
+        } else if (cmd == "vpresets" || cmd == "vpreset" || cmd == "vitems" || cmd == "vkeep") {
             // vpresets [T]: the presets of the car's kit; vpreset HASH [T]: apply one; vitems [T]: its kit and parts.
             // T: myveh (default when driving) or $veh (the last vcreate)
-            const bool one = cmd == "vpreset";
+            const bool one = cmd == "vpreset" || cmd == "vkeep";
             Entity t = entityArg(arg(one ? 2 : 1).empty() ? std::string(game::vehicle().valid() ? "myveh" : "$veh") : arg(one ? 2 : 1));
             if (!game::exists(t)) { util::log("lab: %s: no vehicle (sit in one, or vcreate first)", cmd.c_str()); continue; }
             std::string list;
@@ -1119,6 +1186,9 @@ void run(const std::vector<std::string>& lines) {
             } else if (!one) {
                 for (uint32_t h : vpresets::possible(t)) list += util::fmt(" %08X", h);
                 util::log("lab: vpresets %016llX kit %08X:%s", (unsigned long long)game::modelOf(t), vpresets::kitOf(t), list.empty() ? " (none)" : list.c_str());
+            } else if (cmd == "vkeep") {  // vkeep HASH [T]: the preset, keeping the parts it would take off (the body)
+                const uint32_t h = uint32_t(parseU64(arg(1)));
+                util::log("lab: vkeep %08X -> %s, kit now %08X", h, vpresets::applyKeepingBody(t, h) ? "applied" : "nothing to apply", vpresets::kitOf(t));
             } else {
                 const uint32_t h = uint32_t(parseU64(arg(1)));
                 util::log("lab: vpreset %08X -> %s, kit now %08X", h, vpresets::apply(t, h) ? "applied" : "nothing to apply", vpresets::kitOf(t));

@@ -8,6 +8,8 @@
 // is still loading can't reject everything.
 #include "kerosene.h"
 
+#include <algorithm>
+
 #include "models_default.inc"
 
 namespace models {
@@ -58,6 +60,22 @@ void loadKind(Kind k, const wchar_t* file, const char* const (&fallback)[N]) {
     g_cats[k].clear();
     std::wstring path = util::dataDir() + file;
     std::vector<std::string> lines = util::readLines(path);
+    if (k == PEDS && !lines.empty()) {
+        // A peds.txt from before 0.10.0 has its 94 animals under one "Animals" heading, and an update that keeps the
+        // old data folder (copying only Kerosene.asi) would hide the 310 by class and habitat. When the file has no
+        // "Animals/<Class>/<Habitat>" line, its old Animals lines give way to the built-in ones.
+        auto starts = [](const std::string& l, const char* p) { return util::trim(l).rfind(p, 0) == 0; };
+        if (std::none_of(lines.begin(), lines.end(), [&](const std::string& l) { return starts(l, "Animals/"); })) {
+            size_t old = lines.size();
+            lines.erase(std::remove_if(lines.begin(), lines.end(), [&](const std::string& l) { return starts(l, "Animals|"); }),
+                        lines.end());
+            size_t added = 0;
+            for (const char* l : fallback)
+                if (starts(l, "Animals/")) lines.push_back(l), ++added;
+            util::log("%s is from before 0.10.0: its %zu animals replaced by the built-in %zu (copy the new peds.txt to keep this quiet)",
+                      util::toUtf8(path).c_str(), old - (lines.size() - added), added);
+        }
+    }
     if (!lines.empty()) {
         for (const std::string& l : lines) addLine(k, l);
         util::log("%s: %zu models in %zu categories", util::toUtf8(path).c_str(), g_list[k].size(), g_cats[k].size());
@@ -71,6 +89,7 @@ void loadKind(Kind k, const wchar_t* file, const char* const (&fallback)[N]) {
         for (const char* l : fallback) addLine(k, l);
         util::log("%s missing or empty: using the built-in list (%zu models)", util::toUtf8(path).c_str(), g_list[k].size());
     }
+    for (const std::string& l : addons::dataLines(int(k))) addLine(k, l);  // categories of addons are "Addon: Category"
     g_next[k] = 0;
     g_checked[k] = g_accepted[k] = 0;
     g_calibrated[k] = false;

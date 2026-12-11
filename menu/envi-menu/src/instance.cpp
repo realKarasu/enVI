@@ -167,11 +167,13 @@ void scan() {
     if (snap == INVALID_HANDLE_VALUE) return;
     const std::wstring mods = util::moduleDir();
     std::vector<std::string> hooks;
+    std::vector<uint64_t> present;  // every module loaded now, to tell which addons are gone
     MODULEENTRY32W me;
     me.dwSize = sizeof(me);
     for (BOOL ok = Module32FirstW(snap, &me); ok; ok = Module32NextW(snap, &me)) {
         const uint64_t base = reinterpret_cast<uint64_t>(me.modBaseAddr);
         HMODULE m = me.hModule;
+        present.push_back(base);
         if (GetProcAddress(m, "scriptRegister") && GetProcAddress(m, "getHookVersion")) hooks.push_back(util::toUtf8(modulePath(m)));
         if (int64_t(base) == g_self) continue;
         const std::wstring path = modulePath(m);
@@ -181,8 +183,9 @@ void scan() {
         g_seen.push_back({base, path});
         // Plugins only: modules ViceHook loaded from the mods folder (its copies report that folder too).
         int k = 0;
-        if (!mods.empty() && folderOf(path).size() == mods.size() && _wcsnicmp(folderOf(path).c_str(), mods.c_str(), mods.size()) == 0)
-            k = kind(me.modBaseAddr);
+        const bool inMods = !mods.empty() && folderOf(path).size() == mods.size() && _wcsnicmp(folderOf(path).c_str(), mods.c_str(), mods.size()) == 0;
+        if (inMods) k = kind(me.modBaseAddr);
+        if (inMods && k == 0) addons::found(m, path);
         if (k == 1) {
             scriptUnregister(m);
             util::log("instance: %s at %p is another copy of Kerosene (older, or built from it): its scripts are stopped, "
@@ -195,6 +198,7 @@ void scan() {
         }
     }
     CloseHandle(snap);
+    addons::reap(present);
     if (hooks.size() > 1 && !g_warnedHooks) {
         g_warnedHooks = true;
         std::string all;
@@ -260,6 +264,17 @@ bool heartbeat(double now) {
 }
 
 bool owner() { return !g_shared || g_owner; }
+
+// Any thread (pads.cpp's reader): the shared block's owner is another copy (after a hot reload, the new one).
+bool otherCopyOwns() {
+    if (!g_shared || !g_self) return false;
+    const int64_t o = g_shared->owner;
+    return o != 0 && o != g_self;
+}
+
+void rescan() {
+    if (owner()) scan();
+}
 
 void release() {
     if (!g_shared) return;

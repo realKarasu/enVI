@@ -20,6 +20,9 @@
 //
 // Exact spots (a bookmark, a fixed location, coordinates with a height, Undo) go straight to their spot, held there
 // until its collision has loaded, and get the same watch.
+//
+// Translations (0.10.0): the landing notifications in the selected language, by xuanwoa (github.com/xuanwoa, pull
+// request #15).
 #include "kerosene.h"
 
 namespace teleport {
@@ -220,11 +223,18 @@ void watch(const Entity& e, Vector3 at, float floor, Vector3 home, float homeHea
 
 }  // namespace
 
+static Result landImpl(Request r);
 Result land(Request r) {
+    const Vector3 to = r.to;
+    const Result out = landImpl(std::move(r));
+    if (out.ok) addons::teleported(Vector3{to.x, to.y, out.z}, out.water);
+    return out;
+}
+static Result landImpl(Request r) {
     struct Busy { Busy() { g_busy = true; ++g_gen; } ~Busy() { g_busy = false; } } busy;
     Result out;
     Entity e = game::mover();
-    if (!usable(e)) { util::notify("Can't teleport right now"); return out; }
+    if (!usable(e)) { util::notify(i18n::tr("Can't teleport right now").c_str()); return out; }
     const Vector3 home = game::coords(e);
     const float homeHeading = game::heading(e);
     if (r.remember) bookmarks::rememberSpot();
@@ -254,7 +264,7 @@ Result land(Request r) {
         util::log("teleport: %s: no ground at (%.1f, %.1f) after %d ms: back where you were", label.c_str(), x, y, L.ms);
         goHome(e, home, homeHeading);
         if (r.remember) bookmarks::forgetLastSpot();
-        util::notify("%s: the ground there didn't load (off the map?), so you're back where you were", label.c_str());
+        util::notify(i18n::tr("%s: the ground there didn't load (off the map?), so you're back where you were").c_str(), label.c_str());
         return out;
     }
     const float up = L.water && game::isPed(e) ? 0.5f : lift(e);
@@ -266,7 +276,7 @@ Result land(Request r) {
     util::log("teleport: %s: (%.1f, %.1f) ground %.1f%s found in %d ms (held at %.0f m, collision %s), put at %.1f", label.c_str(), x, y,
               L.ground, waterNote.c_str(), L.ms, L.heldAt, L.gameSaid ? "reported loaded" : "found by probe", at.z);
     watch(e, at, (L.water ? std::min(L.ground, L.z) - 10.f : L.ground - 4.f), home, homeHeading, label);
-    if (!r.quiet) util::notify(L.water ? "Teleported to %s (in the water)" : "Teleported to %s", label.c_str());
+    if (!r.quiet) util::notify(i18n::tr(L.water ? "Teleported to %s (in the water)" : "Teleported to %s").c_str(), label.c_str());
     out.ok = true;
     out.water = L.water;
     out.ground = L.ground;
@@ -276,7 +286,7 @@ Result land(Request r) {
 
 bool go(const Request& r) {
     if (freecam::active()) { util::notify("Turn the freecam off first"); return false; }
-    if (g_busy) { util::notify("Still teleporting"); return false; }
+    if (g_busy) { util::notify(i18n::tr("Still teleporting").c_str()); return false; }
     g_busy = true;
     if (!jobs::post("Teleporting", [r] { land(r); g_busy = false; })) { g_busy = false; return false; }
     return true;
@@ -308,7 +318,7 @@ void tick(double now) {
             g_watch.on = true;
         } else {
             goHome(w.e, w.home, w.homeHeading);
-            util::notify("%s: the ground there wouldn't hold you, so you're back where you were", w.label.c_str());
+            util::notify(i18n::tr("%s: the ground there wouldn't hold you, so you're back where you were").c_str(), w.label.c_str());
         }
         g_busy = false;
     });

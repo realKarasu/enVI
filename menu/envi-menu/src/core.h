@@ -3,6 +3,9 @@
 //
 // A feature that includes only "core.h" and "engine.h" cannot call the hook's natives: that is the point.
 // See src/ENGINE.md.
+//
+// Translations (0.10.0): the i18n interface and the language setting, by xuanwoa (github.com/xuanwoa, pull request
+// #15).
 #pragma once
 
 #define WIN32_LEAN_AND_MEAN
@@ -17,6 +20,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <functional>
+#include <string_view>
 #include <string>
 #include <utility>
 #include <vector>
@@ -69,12 +73,14 @@ std::wstring dataDir();                        // <mods>\Kerosene\  (created on 
 std::vector<std::string> readLines(const std::wstring& path);
 bool writeFile(const std::wstring& path, const std::string& text);
 double now();                                  // seconds, high resolution
+const std::string& gameSessionId();            // this run of the game (start time and process id): the same across hot reloads
 // Every pad, merged, in XINPUT_GAMEPAD's layout: buttons (XINPUT_GAMEPAD_* bits), triggers 0..255, sticks with up
 // positive. From ViceHook's getPadState when it has one (XInput pads, and under larp the pads larp reads through
 // SDL, PlayStation pads included), else from XInput. False without a pad.
 struct Pad { WORD buttons; BYTE leftTrigger, rightTrigger; SHORT lx, ly, rx, ry; };
 bool padState(Pad* out);
 bool padTouchpadDown();                        // Sony DualSense / DualShock touchpad click (pad du milieu)
+int padFamily();  // the face-button style of the pad pressed last: 0 Xbox (A/B), 1 PlayStation (cross/circle), 2 Nintendo
 
 // key=value file with [no sections]; keeps unknown keys when saving.
 struct Ini {
@@ -90,12 +96,50 @@ struct Ini {
 };
 }  // namespace util
 
+// Controllers Kerosene reads itself, and keeping the menu's buttons from the game (pads.cpp).
+namespace pads {
+// PlayStation (DualShock 4, DualSense, Edge) and Switch Pro pads read from HID by Kerosene's own reader thread (USB or
+// Bluetooth, read only), merged into *io (buttons OR-ed, triggers max, the stick pushed furthest). family: set to the
+// style of a pad with a button down (1 PlayStation, 2 Nintendo). False without such a pad.
+bool readHid(util::Pad* io, int* family);
+int connectedFamily();  // 1 a PlayStation pad is connected, else 2 a Switch Pro, else 0
+void padSeen();         // some pad was read (the GameInput filter waits for one)
+void keepFromGame();    // this frame: the game's GameInput reading leaves out the d-pad, A and B (lapses after 0.4 s)
+// Kerosene's one way to keep input from the game, every frame it's needed (it lapses 0.4 s after the last): ViceHook's
+// blockGameInput flags (VH_BLOCK_KEYBOARD every key, VH_BLOCK_PAD_NAV the pad's d-pad, A and B) plus kBlockMenuKeys:
+// only the keys the open menu uses (arrows, numpad 0 2 4 5 6 8, Enter, Backspace, the menu key), so WASD still walks
+// and drives (0.10.2, from the VISE port). Every way the layer and the game read the keyboard is filtered (pads.cpp);
+// without a keyboard filter in this layer kBlockMenuKeys keeps the whole keyboard, as before.
+constexpr uint32_t kBlockMenuKeys = 0x100;
+void block(uint32_t what);
+void tick();            // script thread, every frame: the reader's log lines, the GameInput filter
+void shutdown();        // DllMain detach
+}  // namespace pads
+
+// ============================================================================================
+//  i18n
+// ============================================================================================
+// Locale files live under Kerosene\locales. English is the complete fallback locale; a selected
+// locale may override any fixed UI string or dynamic display name without changing game IDs.
+namespace i18n {
+bool load();
+bool setLanguage(const std::string& language);
+const std::string& language();
+std::vector<std::string> languages();
+const char* languageCode(int index);   // settings.ini code for a Language list index
+int languageIndex(const std::string& code);
+std::string tr(std::string_view source);
+std::string name(const char* domain, std::string_view id, std::string_view fallback);
+std::string nameHash(const char* domain, uint32_t id, std::string_view fallback);
+}  // namespace i18n
+
 // ============================================================================================
 //  jobs: slow work runs on a second script fiber, so the menu keeps drawing while a spawn waits
 // ============================================================================================
 namespace jobs {
 bool post(const char* label, std::function<void()> fn);  // false: the queue is full (the user was told)
 bool busy();
+size_t queued();  // jobs waiting (not the one running)
 const char* current();
 void workerMain();  // script entry of the worker fiber
 }  // namespace jobs
@@ -148,6 +192,10 @@ struct Item {
     int target = -1;
     Badge badge = Badge::None;
     std::function<std::string()> value;  // optional right-hand text (Action/Info/Link)
+    std::function<void()> onRight;       // optional second action, on one press of Right (woxa99, #20): Saved NPCs
+    std::string rightHint;               // what it does, for the footer ("Save Here")
+    bool wrap = true;                    // List: past the last option back to the first (noWrap(): stops at the ends)
+    std::function<void()> enter;         // List: on select (Enter / A), as opposed to fn after each change (Gamen0ut, #55)
     bool adjustable() const { return type == Type::Toggle || type == Type::Int || type == Type::Float || type == Type::List; }
 };
 
@@ -172,6 +220,9 @@ struct Menu {
     Menu& exp();                       // marks the last item experimental (EXP badge)
     Menu& na();                        // marks the last item unavailable (N/A badge, does nothing)
     Menu& val(std::function<std::string()> v);  // right-hand text for the last item
+    Menu& right(std::function<void()> fn, std::string hint = "Action");  // a second action for the last item, on Right
+    Menu& noWrap();                              // the last item (a list) stops at its first and last option
+    Menu& onEnter(std::function<void()> fn);     // the last item (a list): run fn on select, not on each change
 };
 
 int create(const char* title, const char* image = nullptr);
@@ -218,7 +269,8 @@ struct Settings {
     bool cleanMode = false;     // clean recording: hide all enVI drawing and notifications
     bool showHints = true;      // footer key hints
     bool pricedown = false;     // page titles in Pricedown (enVI\pricedown letter images); off: bold accent text
-    int keys[5] = {0, 0, 0, 0, 0}; // hotkeys by ui::Hotkey; 0: automatic (see hotkey())
+    std::string language = "en-US";  // locale file selected for the next plugin reload
+    int keys[16] = {};             // hotkeys by ui::Hotkey; 0: automatic (see hotkey()). Room to spare: Hotkey::Count is checked against it
     int padOpenMode = 0;        // 0: Touchpad + R1/RB+Left, 1: R1/RB+Left, 2: Touchpad only, 3: Off
 };
 extern Settings settings;
@@ -227,7 +279,11 @@ extern Settings settings;
 // name such as F6, or auto). Automatic: F7 / F8 / F9 / F11 / F5, but F6 / F10 / F9 / F11 / F5 under darner, which uses F1-F3,
 // F7 and F8 itself, and F5 / F8 / F4 / F11 / F12 under larp, which uses F6, F7, F9 and F10 (GIMZZY's build F2 too). A key
 // the emulator uses can't be a hotkey; an automatic key that one you picked has moves to a spare one.
-enum class Hotkey : uint8_t { Menu, CleanMode, Ghost, Noclip, FirstPerson, Count };
+// Vodka uses F5-F10 (and is told apart from larp by vodka.exe, or vodka-launcher.exe beside an older larp.exe), so
+// its automatic keys are F4 / F3 / F2 / F11 / F12.
+// MiniXS (MiniXS.exe, a fork of larp with its mods in %LOCALAPPDATA%\larp\mods) runs as larp, with larp's keys; it
+// also uses F1 (its menu, with F10) and F3 (its performance panel), so those can't be hotkeys there either.
+enum class Hotkey : uint8_t { Menu, CleanMode, Ghost, Noclip, FirstPerson, Waypoint, UndoTeleport, AutoDrive, Count };
 int hotkey(Hotkey h);                       // the key in effect
 int autoHotkey(Hotkey h);                   // the automatic key on this emulator
 const char* hotkeyLabel(Hotkey h);          // "Open / Close Menu"
@@ -235,10 +291,11 @@ const char* hotkeyIniKey(Hotkey h);         // "menu_key"
 std::string keyName(int vk);                // "F6", "Page Up"; "" for a key that can't be a hotkey
 int keyFromName(const std::string& name);   // keyName's inverse (case ignored; also 0x75); 0 if unknown
 bool reservedKey(int vk, std::string* who); // used by the emulator: who says by what; can't be a hotkey
-enum class Layer : uint8_t { Victory, Darner, Larp };
+enum class Layer : uint8_t { Victory, Darner, Larp, Vodka };
 Layer layer();                              // the layer the game runs in, by its program's name
 bool underDarner();                         // the game runs in darner (not VIctory)
-const char* layerName();                    // "VIctory", "darner", "larp (CNF)"
+bool underMiniXS();                         // the game runs in MiniXS (layer() is Larp then)
+const char* layerName();                    // "VIctory", "darner", "larp (CNF)", "MiniXS (larp)", "Vodka"
 // The next key pressed goes to `done` (0: Esc, cancelled), not to the menu. Runs on the UI fiber.
 void captureKey(std::function<void(int)> done);
 bool capturingKey();
@@ -264,7 +321,14 @@ bool isBodyguard(const engine::Handle& e);
 void spawnSquad(int n);
 void dismissAll();
 void logState();
+void logEsp();           // lab bg esp: ESP ped flags and side/group, to explain auto-attack skips
 void labTrace(bool on);  // lab bg trace on|off: what each guard does in a fight, in ViceHook.log
+void labInside();        // lab bg inside: one interior probe dump (natives/roof/verdict/hysteresis)
+void labStation(int mode = -1, int count = -1);  // lab bg station [wait|patrol|off] [N]; -1: dump only
+void labArm();                                   // lab bg arm: selected set and what each guard actually has
+void labRearm();                                 // lab bg rearm: queue a re-arm of every guard
+void labPath();                                  // lab bg path: climb/vault state and raw shape-test cells
+void labClimb(const std::string& mode, int drop);  // lab bg climb on|off|drop N
   // lab: each guard's group, relationship, distance, combat state
 }  // namespace bodyguards
 namespace peds {
@@ -280,6 +344,12 @@ bool enabled();
 }  // namespace speedometer
 // Visuals: ped and vehicle ESP, waypoint marker, crosshair, radar, info panel (visuals.cpp).
 namespace visuals {
+// Bodyguards reads the ESP's existing ped snapshot through these plain types (no link header, no hook code).
+constexpr int kPedCatGang = 1;  // GANG in visuals.cpp's PedCat enum
+struct PedFlags { engine::Handle h; float d; bool hostile, shooting, dead, inVeh; int cat; };
+void forPeds(std::function<void(const PedFlags&)> cb);  // nearest first, within vis_ped_dist, at most 64
+bool pedEspOn();                                       // vis_ped is enabled
+int pedEspRange();                                     // vis_ped_dist
 void load();       // settings.ini: vis_*
 int buildMenu();
 void tick(double now);
