@@ -14,6 +14,13 @@
 //
 // Translations (0.10.0): ped, character and category names in the selected language, by xuanwoa (github.com/xuanwoa,
 // pull request #15).
+//
+// Issue #41 (0.11.0): a model is a new ped and the real Jason or Lucia is hidden, so everything of the story that looks
+// for the real one fails while you're a model (the character swap, your partner, talking, missions, barbershops and
+// clothing shops), and the phone's Contacts crash the game. Kerosene can't change their model in place, so: a notice
+// the first time in a session you become someone, the limits on the Model Changer page, a Restore Original Character
+// hotkey, and Phone Guard, which puts you back in your story character as soon as the phone comes up (tick()).
+// docs/KNOWN-LIMITS.md has the details.
 #include "kerosene.h"
 
 #include <algorithm>
@@ -21,6 +28,7 @@
 namespace peds {
 namespace {
 int g_catMenu = -1, g_searchMenu = -1, g_charMenu = -1, g_spawnMenu = -1, g_animalMenu = -1, g_animalCtlMenu = -1;
+int g_wearPage = -1, g_changerMenu = -1;  // Wear Their Look (0.11.0) and Choose a Model
 int g_cat = 0;
 // Animals (0.10.0): their categories in peds.txt are "Animals/<class>/<habitat>"; the Animals page groups them by class
 // (Mammals, Birds, Reptiles, Fish, Amphibians, Crustaceans & Insects) and by habitat (Land, Water, Sky). A page of
@@ -60,27 +68,179 @@ void becameNote(const std::string& label) {
     else util::notify("You are now %s", label.c_str());
 }
 
+// A model is an animal (its list category): it can only be become, never worn as a look.
+bool animalModel(uint64_t key) {
+    const models::Model* m = models::find(models::PEDS, key);
+    return m && isAnimalCategory(m->category);
+}
+// Model Changer's choice (0.11.0, wearlook.cpp): Wear Their Look (Jason or Lucia in this character's look, still
+// themselves to the game) or Become Them (control moves into a ped of the model). Wear falls back to Become, and says
+// so, for a model that has no look to wear (animals, some street models).
+// 0.13.1 (#177 by Rypie109, #187 by HACKDATESECK): becoming Jason or Lucia is the character swap, whatever the Mode. As
+// Lucia, "Become Jason" made a copy of Jason's model that the game, the story and the menu still took for Lucia (Restore
+// could only bring Lucia back), and Wear Their Look put Jason's look on Lucia; a change after that (Lucia to Mandy, #187)
+// started from that copy. Now: from a model or an NPC back to your story character, a look of the other lead taken off,
+// then the swap, where you stand. Worker fiber.
+void becomeLead(int want) {
+    const char* to = want ? "Jason" : "Lucia";
+    const bool model = game::transformed();
+    if (!model && game::lead() == want) {
+        if (wearlook::active() && game::leadOfModel(wearlook::model()) >= 0) {  // an earlier Become left the other lead's look on
+            std::string who;
+            wearlook::takeOff(&who);
+            return util::notify(i18n::tr("You're %s, as yourself again").c_str(), i18n::tr(to).c_str());
+        }
+        return util::notify(i18n::tr("You're already %s").c_str(), i18n::tr(to).c_str());
+    }
+    if (!model && wearlook::active() && game::leadOfModel(wearlook::model()) >= 0) {
+        // the lead you are wears the other lead's look (Wear Their Look on "Become Jason" before 0.13.1): off before the swap
+        std::string who;
+        if (wearlook::takeOff(&who) < 0) util::log("become %s: the other lead's look didn't come off yet; swapping anyway", to);
+    }
+    std::string why;
+    const int r = player::swapTo(want, &why);
+    util::log("become %s: %s%s", to, r > 0 ? "swapped" : r == 0 ? "already" : "couldn't: ", r < 0 ? why.c_str() : "");
+    player::swapNotify(want, r, why);
+    ui::refresh();
+}
+void becomeModel(uint64_t key, const std::string& label, int look) {
+    if (!game::modelIsPed(key)) return util::notify("%s is not a ped model in this game build", label.c_str());
+    // 0.13.1 (#177): a lead's own body is that lead: the swap, then their look if one was picked (Character Looks)
+    if (const int asLead = game::leadOfModel(key); asLead >= 0 && (game::transformed() || game::lead() != asLead)) {
+        becomeLead(asLead);
+        if (look > 0 && !game::transformed() && game::lead() == asLead) becomeModel(key, label, look);
+        return;
+    }
+    if (*wearlook::mode() == 0 && !animalModel(key)) {
+        std::string why;
+        const int r = wearlook::start(key, look, &why);
+        if (r != 0) return;  // worn, or refused with a notice (never become the model behind the person's back)
+        util::log("wear look: %s: %s; becoming it instead", label.c_str(), why.c_str());
+        util::notify(i18n::tr("%s can't be worn as a look (%s): you became %s instead. Missions and the phone need Restore Original Character").c_str(),
+                     label.c_str(), i18n::tr(why).c_str(), label.c_str());
+    }
+    if (look > 0) return wardrobe::becomeInLook(key, look);
+    if (!game::setPlayerModel(key)) return util::notify("The game didn't switch to %s (ViceHook.log)", label.c_str());
+    becameNote(label);
+    if (animals::controlling()) animals::becameAnimal(game::me());
+}
 void become(uint64_t key, const std::string& label) {
-    jobs::post(("Changing model to " + label).c_str(), [key, label] {
-        if (!game::modelIsPed(key)) return util::notify("%s is not a ped model in this game build", label.c_str());
-        if (!game::setPlayerModel(key)) return util::notify("The game didn't switch to %s (ViceHook.log)", label.c_str());
-        becameNote(label);
-        if (animals::controlling()) animals::becameAnimal(game::me());
+    jobs::post(util::fmt("Changing model to %s", label.c_str()).c_str(), [key, label] { becomeModel(key, label, 0); });
+}
+
+// Restore Original Character: the row and its hotkey (a job, as every change of the ped you control).
+bool g_restoring = false;  // a Restore is queued or running: more presses wait for it instead of queueing more
+void restoreOriginal() {
+    if (g_restoring) return util::toast("%s", i18n::tr("Restoring your character...").c_str());
+    util::toast("%s", i18n::tr("Restoring your character...").c_str());
+    g_restoring = true;
+    const bool posted = jobs::post("Restoring your character", [] {
+        struct Done { ~Done() { g_restoring = false; } } done;
+        // A fade, a load or a character switch going on: the game can't say yet who you are. Waited for (up to 10 s),
+        // so Restore never says "already your own character" because it looked too soon.
+        for (int i = 0; i < 100 && (CAM::IS_SCREEN_FADED_OUT() || STREAMING::IS_PLAYER_SWITCH_IN_PROGRESS()); ++i) WAIT(100);
+        wardrobe::stayUndressedOff("you restored your character");  // they're dressed as they were
+        // Two ways you can look like someone else: you play another ped (Become Them, an NPC), or you're still Jason or
+        // Lucia wearing a character's look (Wear Their Look, kept across loads). Restore undoes both.
+        const bool model = game::restorable();
+        const bool look = wearlook::anyWorn();  // a look worn now, or one the game may still put back (the way-back guard)
+        // 0.12.0 (#149, discussion #140): "your own character" with no head or body isn't done: the restore failsafe
+        auto already = [] {
+            if (failsafe::broken()) return (void)failsafe::restoreNow(-1, false);
+            // 0.12.0: you're Jason or Lucia, so there's nothing to undo; say how to play the other one (a save made after
+            // Match Body swapped you in an earlier build loads you as the other lead, with nothing remembered to undo)
+            const int l = game::lead();
+            if (l >= 0)
+                util::notify(i18n::tr("You're already your own character, %s. To play %s: Player > Jason & Lucia > Swap Character").c_str(),
+                             i18n::tr(l ? "Jason" : "Lucia").c_str(), i18n::tr(l ? "Lucia" : "Jason").c_str());
+            else util::notify("You're already your own character");
+        };
+        // 0.12.0: Match Body swapped you into the other lead for a look: Restore swaps you back too
+        const bool swapped = game::swappedFrom() >= 0 && game::swappedFrom() != game::lead();
+        if (!model && !look && !swapped) return already();
+        if (model) {
+            std::string why;
+            if (!game::restoreOriginal(&why)) {
+                if (why.empty()) why = i18n::tr("the game didn't hand control back");
+                return util::notify(i18n::tr("Couldn't switch back yet: %s. Press it again in a moment (ViceHook.log has each step)").c_str(), why.c_str());
+            }
+        }
+        std::string who;
+        const int off = look ? wearlook::takeOff(&who) : 0;
+        if (off < 0) return ui::refresh();  // a piece of the look stayed: takeOff said what the game is doing; no swap yet
+        const bool hadSwap = game::swappedFrom() >= 0 && game::swappedFrom() != game::lead();
+        if (hadSwap && !wearlook::swapBackSaying()) return ui::refresh();  // couldn't swap back now: said why
+        if (!model && off == 0 && !hadSwap) return already();
+        if (!hadSwap) util::notify("You're yourself again");  // a swap back says it itself
+        ui::refresh();
+    });
+    if (!posted) g_restoring = false;
+}
+
+// Phone Guard (issue #41): on by default. While you're a model (or an NPC you play as), opening the phone's Contacts
+// crashes the game: they look for the real Jason or Lucia, who is hidden. So when the phone comes up on the ped you
+// control, you go back to your story character at once, by the same path as Restore Original Character, before
+// Contacts can be opened. Restoring with the phone up isn't checked in game yet: the phone task is the model's, and the
+// model is deleted, so Jason or Lucia should take over with the phone put away.
+bool g_phoneGuard = true;
+
+// Polled from tick() a few times a second, and never while a job runs: a model change or a restore moves control on the
+// worker fiber, and the ped asked about could be the one being left. One restore per phone opening: once one is
+// asked for, nothing more happens until the phone is seen down, or you're your own character again.
+void phoneGuardPoll(bool model) {
+    static bool acted = false;  // a restore was asked for this opening
+    if (!g_phoneGuard || !model) {
+        acted = false;
+        return;
+    }
+    const Ped me = game::me();
+    if (!game::exists(me)) return;
+    // The native's second argument isn't named in the NativeDB (GTA V's has only the ped); FALSE, as an unknown flag.
+    const bool phoneUp = PED::IS_PED_RUNNING_MOBILE_PHONE_TASK(me, FALSE) != FALSE;
+    if (!phoneUp) {
+        acted = false;
+        return;
+    }
+    if (acted) return;
+    acted = true;
+    util::log("phone guard: the phone came up on %llX:%llX (model 0x%016llX): restoring the story character",
+              (unsigned long long)me.a, (unsigned long long)me.b, (unsigned long long)game::modelOf(me));
+    jobs::post("Restoring your character", [] {
+        if (!game::transformed()) return;
+        if (game::restoreOriginal()) util::notify("Phone Guard: back to your story character (Contacts crash the game while you're a model)");
+        else util::notify("Phone Guard couldn't switch back (ViceHook.log): don't open Contacts as a model");
     });
 }
 
+// The first time in a session you become someone (any way: Model Changer, Saved NPCs, Wardrobe outfits, Play as
+// Nearest NPC), a word on what doesn't work until you're back. Once: it's the same every time.
+void limitsNotice(bool now) {
+    static bool was = false, told = false;
+    if (now && !was && !told) {
+        told = true;
+        util::notify("As a model the story can't find Jason or Lucia: no character swap, partner, talking, missions, phone "
+                     "Contacts or shops until Restore Original Character");
+        util::notify("To restyle Jason or Lucia, use the Wardrobe as them (Character Looks has their mission looks): it changes them in place");
+    }
+    was = now;
+}
+
 }  // namespace
+// The simulator: the pick a list makes (worker fiber), and the animal test.
+void testBecome(uint64_t key, const std::string& label, int look) { becomeModel(key, label, look); }
+void testRestore() { restoreOriginal(); }  // Restore Original Character, as the row and its hotkey do (a job)
+bool testIsAnimal(uint64_t key) { return animalModel(key); }
 
 // Play as an NPC (0.10.1, from woxa99's pull request #20): control moves into a ped that's already in the world, and
 // Restore Original Character brings you back (game::playAsNpc). The NPC stays in the world afterwards.
 void playAs(const Ped& target) {
     jobs::post("Switching to an NPC", [target] {
-        if (const char* blocked = game::npcSwitchBlocked()) return util::notify("%s", blocked);
-        if (const char* refused = game::npcRefused(target)) return util::notify("%s", refused);
+        if (const char* blocked = game::npcSwitchBlocked()) return util::notify("%s", i18n::tr(blocked).c_str());
+        if (const char* refused = game::npcRefused(target)) return util::notify("%s", i18n::tr(refused).c_str());
         const std::string name = models::prettyName(nameOf(game::modelOf(target)));
         if (!game::playAsNpc(target)) return util::notify("Couldn't switch to %s (ViceHook.log)", name.c_str());
         becameNote(name);
-        util::notify("Peds > Restore Original Character brings you back");
+        util::notify("Model Changer > Restore Original Character brings you back");
     });
 }
 
@@ -132,7 +292,7 @@ void pruneSpawned() {
 // the last ped (Despawn Previous is the Ped Spawner's), so several can stand around together.
 void spawnBeside(uint64_t key, const std::string& label, std::function<void(const Ped&)> then = nullptr) {
     const bool dropPrev = g_despawnPrev && !then;
-    jobs::post(("Spawning " + label).c_str(), [key, label, dropPrev, then] {
+    jobs::post(util::fmt("Spawning %s", label.c_str()).c_str(), [key, label, dropPrev, then] {
         const bool loaded = game::loadModel(key, 6000);
         util::log("ped spawn \"%s\": key 0x%016llX loaded %d ped %d", label.c_str(), (unsigned long long)key, loaded, game::modelIsPed(key));
         if (!game::modelIsPed(key)) {
@@ -148,13 +308,20 @@ void spawnBeside(uint64_t key, const std::string& label, std::function<void(cons
         Ped old = g_last;
         Ped p;
         bool ok = game::createPed(key, pos, heading, &p);
-        if (!ok) {
+        const bool busy = !ok && vspawn::lastTimedOut();  // 0.13.1: the game is still making it: never a second one
+        if (!ok && !busy) {
             util::log("ped spawn \"%s\": first attempt failed, retrying once", label.c_str());
             WAIT(250);
             game::loadModel(key, 2000);
             ok = game::createPed(key, pos, heading, &p);
         }
         game::releaseModel(key);
+        if (busy) {
+            pruneSpawned();
+            return util::notify(i18n::tr("The game hasn't made %s yet and it won't be added later: it may have no room for "
+                                         "more people (%zu spawned: Ped Spawner > Delete All Spawned).").c_str(),
+                                label.c_str(), g_spawned.size());
+        }
         if (!ok || !game::exists(p)) return util::notify("Couldn't spawn %s (ViceHook.log)", label.c_str());
         ENTITY::SET_ENTITY_AS_MISSION_ENTITY(p, TRUE, TRUE);
         ENTITY::SET_ENTITY_HEADING(p, heading);
@@ -204,25 +371,25 @@ int savedNpcCount(bool fresh = false) {
     if (fresh || at < 0 || util::now() - at > 1.0) {
         at = util::now();
         n = 0;
-        for (int i = 1; i <= wardrobe::kSavedNpcs; ++i) n += wardrobe::savedNpcModel(i) ? 1 : 0;
+        for (int i = 1, most = wardrobe::savedNpcSlots(); i <= most; ++i) n += wardrobe::savedNpcModel(i) ? 1 : 0;
     }
     return n;
 }
 void saveNpcTo(int slot, bool inspector) {
     if (g_saving) return util::notify("Still saving the last NPC: a moment");
     if (!slot)
-        for (int i = 1; i <= wardrobe::kSavedNpcs && !slot; ++i)
+        for (int i = 1, most = wardrobe::savedNpcSlots(); i <= most && !slot; ++i)
             if (!wardrobe::savedNpcModel(i)) slot = i;
-    if (!slot) return util::notify("All %d slots are full: open one and replace it, or delete one", wardrobe::kSavedNpcs);
+    if (!slot) return util::notify("All %d slots are full: open one and replace it, delete one, or Add More Slots", wardrobe::savedNpcSlots());
     std::string why;
     const Ped p = saveCandidate(inspector, &why);
-    if (!p.valid()) return util::notify("%s", why.c_str());
+    if (!p.valid()) return util::notify("%s", i18n::tr(why).c_str());
     g_saving = true;
     if (!jobs::post("Saving an NPC", [p, slot] {
             std::string what;
             const bool ok = wardrobe::saveNpc(p, slot, &what);
             g_saving = false;
-            if (!ok) return util::notify("%s", what.c_str());
+            if (!ok) return util::notify("%s", i18n::tr(what).c_str());
             util::notify("Saved NPC %d: %s", slot, what.c_str());
             ui::refresh();
         }))
@@ -236,32 +403,35 @@ void spawnSavedNpc(int slot) {
 void becomeSavedNpc(int slot) {
     const uint64_t model = wardrobe::savedNpcModel(slot);
     if (!model) return util::notify("Saved NPC %d is empty", slot);
-    jobs::post(("Changing model to " + models::prettyName(nameOf(model))).c_str(), [slot] { wardrobe::becomeSavedNpc(slot); });
+    jobs::post(util::fmt("Changing model to %s", models::prettyName(nameOf(model)).c_str()).c_str(), [slot] { wardrobe::becomeSavedNpc(slot); });
 }
 
 void buildSavedNpcs() {
     g_savedNpcsMenu = ui::create("Saved NPCs", "saved_npcs");
     g_npcPage = ui::create("Saved NPC", "saved_npc");
     ui::get(g_savedNpcsMenu).rebuild = [](ui::Menu& m) {
-        m.action("Save Person You're Facing", util::fmt("Save the person in front of you within 10 m (else the nearest) with their "
-                 "model and exact outfit, into the first free slot of %d.", wardrobe::kSavedNpcs), [] { saveNpcTo(0, false); });
-        m.action("Save NPC Inspector's Ped", "Save the ped selected in the NPC Inspector, with their model and exact outfit, into the "
-                 "first free slot.", [] { saveNpcTo(0, true); });
+        m.action("Save Person You're Facing", util::fmt("Save the person in front of you (within 10 m, else the "
+                 "nearest) with their model and exact outfit, in the first free slot of %d.", wardrobe::savedNpcSlots()), [] { saveNpcTo(0, false); });
+        m.action("Save NPC Inspector's Ped", "Save the ped selected in the NPC Inspector, with their model and exact "
+                 "outfit, in the first free slot.", [] { saveNpcTo(0, true); });
         const int used = savedNpcCount(true);
         if (!used) {
             m.info("No Saved NPCs", "Save someone with one of the two rows above. They're kept between game sessions.",
-                   [] { return util::fmt("0 / %d", wardrobe::kSavedNpcs); });
+                   [] { return util::fmt("0 / %d", wardrobe::savedNpcSlots()); });
             return;
         }
-        for (int i = 1; i <= wardrobe::kSavedNpcs; ++i) {
+        for (int i = 1, most = wardrobe::savedNpcSlots(); i <= most; ++i) {
             if (!wardrobe::savedNpcModel(i)) continue;
             m.link(wardrobe::savedNpcLabel(i), g_npcPage, wardrobe::savedNpcSummary(i) +
-                   ". Select: spawn them, become them, replace or delete. Right: spawn them now.", [i] { g_npcOpen = i; })
+                   i18n::tr(". Select: spawn them, become them, replace or delete. Right: spawn them now."), [i] { g_npcOpen = i; })
                 .right([i] { spawnSavedNpc(i); }, "Spawn")
                 .val([i] { return util::fmt("Slot %d", i); });
         }
         m.info("Slots Used", "Saved NPCs are kept between game sessions (Kerosene\\saved_npcs.ini).",
-               [used] { return util::fmt("%d / %d", used, wardrobe::kSavedNpcs); });
+               [used] { return util::fmt("%d / %d", used, wardrobe::savedNpcSlots()); });
+        if (wardrobe::savedNpcSlots() < 200)
+            m.action("Add More Slots", util::fmt("10 more Saved NPC slots (%d now, up to 200).", wardrobe::savedNpcSlots()),
+                     [] { wardrobe::addSavedNpcSlots(); ui::refresh(); });
     };
     ui::get(g_npcPage).rebuild = [](ui::Menu& m) {
         const int slot = g_npcOpen;
@@ -272,7 +442,8 @@ void buildSavedNpcs() {
         const std::string who = wardrobe::savedNpcLabel(slot);  // read once per rebuild, not per frame
         m.info("Who", wardrobe::savedNpcSummary(slot) + ".", [who] { return who; });
         m.action("Spawn Them", "Spawn them 3 m in front of you, dressed as they were saved.", [slot] { spawnSavedNpc(slot); });
-        m.action("Become Them", "Become them yourself, in their outfit. Peds > Restore Original Character brings you back.",
+        m.action("Become Them", "Become them, in their outfit. Model Changer > Restore Original Character brings you "
+                                "back.",
                  [slot] { becomeSavedNpc(slot); });
         m.action("Replace With Person You're Facing", "Save the person in front of you (else the nearest) in this slot instead.",
                  [slot] { saveNpcTo(slot, false); });
@@ -324,7 +495,7 @@ void readSavedLooks() {
 bool writeSavedLooks(const std::vector<SavedLook>& looks) {
     util::Ini ini;
     for (const SavedLook& l : looks) ini.set(util::fmt("%016llX.%d", (unsigned long long)l.model, l.index), "1");
-    return ini.save(savedLooksPath(), "# Kerosene saved character looks (Peds > Saved Character Looks): <model key>.<look> = 1\n");
+    return ini.save(savedLooksPath(), "# Kerosene saved character looks (Model Changer > Saved Character Looks): <model key>.<look> = 1\n");
 }
 
 void spawnInLook(const SavedLook l) {
@@ -336,16 +507,14 @@ void buildSavedLooks() {
     ui::get(g_savedLooksMenu).rebuild = [](ui::Menu& m) {
         readSavedLooks();
         if (g_savedLooks.empty()) {
-            m.info("No Saved Looks", "Star a look to keep it here: open Character Looks (on any Clothing page, or the Wardrobe while "
-                   "you're a model) and press Right on a look.", [] { return util::fmt("0 / %d", kMaxSavedLooks); });
+            m.info("No Saved Looks", "Star a look to keep it here: open Character Looks and press Right on a look.", [] { return util::fmt("0 / %d", kMaxSavedLooks); });
             return;
         }
         for (const SavedLook& l : g_savedLooks) {
             const std::string name = models::prettyName(nameOf(l.model));
             m.link(util::fmt("%s, Look %d", name.c_str(), l.index), g_lookPage,
                    "Select: spawn it, become it or take the star off. Right: spawn it now.", [l] { g_lookOpen = l; })
-                .right([l] { spawnInLook(l); }, "Spawn")
-                .exp();
+                .right([l] { spawnInLook(l); }, "Spawn");
         }
         m.info("Saved", "Starred looks are kept between game sessions (Kerosene\\saved_character_looks.ini).",
                [] { return util::fmt("%zu / %d", g_savedLooks.size(), kMaxSavedLooks); });
@@ -358,10 +527,11 @@ void buildSavedLooks() {
         }
         const std::string name = models::prettyName(nameOf(l.model));
         m.info("Look", "The model and its look.", [name, l] { return util::fmt("%s, Look %d", name.c_str(), l.index); });
-        m.action("Spawn in This Look", "Spawn this model 3 m in front of you, in this look.", [l] { spawnInLook(l); }).exp();
-        m.action("Become This Look", "Become this model yourself, in this look. Peds > Restore Original Character brings you back.", [l, name] {
-            jobs::post(("Changing model to " + name).c_str(), [l] { wardrobe::becomeInLook(l.model, l.index); });
-        }).exp();
+        m.action("Spawn in This Look", "Spawn this model 3 m in front of you, in this look.", [l] { spawnInLook(l); });
+        m.action("Become This Look", "Wear Their Look: you stay Jason or Lucia in this look. Become Them: you become "
+                 "this model (Restore Original Character brings you back).", [l, name] {
+            jobs::post(util::fmt("Changing model to %s", name.c_str()).c_str(), [l, name] { becomeModel(l.model, name, l.index); });
+        });
         m.action("Remove Star", "Take this look out of Saved Character Looks.", [l] {
             toggleSavedLook(l.model, l.index);
             ui::pop();
@@ -414,10 +584,11 @@ void addModelItems(ui::Menu& menu, const std::vector<int>& idx, const std::strin
         std::string pretty = i18n::name("ped", m.name, label(m));
         const char* st = m.state > 0 ? "accepted by the game" : m.state < 0 ? "REJECTED by this game build" : "not checked yet";
         const bool spawn = g_spawnHere;
-        const std::string verb = i18n::tr(spawn ? "Spawn" : "Become");
+        const std::string verb = i18n::tr(spawn ? "Spawn" : *wearlook::mode() == 0 ? "Wear the look of" : "Become");
         const std::string status = i18n::tr(st);
         menu.action(pretty, util::fmt("%s this ped. Model \"%s\", key 0x%016llX, %s.", verb.c_str(), m.name.c_str(), (unsigned long long)key, status.c_str()),
-                    [key, pretty, spawn] { if (spawn) spawnBeside(key, pretty); else become(key, pretty); });
+                    [key, pretty, spawn] { if (spawn) spawnBeside(key, pretty); else become(key, pretty); })
+            .thing("ped", util::fmt("%016llX", (unsigned long long)key));
         if (m.state < 0) menu.na();
     }
 }
@@ -446,7 +617,7 @@ void toggleSavedLook(uint64_t model, int index) {
     else next.push_back(SavedLook{model, index});
     if (!writeSavedLooks(next)) return util::notify("Couldn't write saved_character_looks.ini");
     g_savedLooks.swap(next);
-    util::notify(removing ? "Look %d taken out of Saved Character Looks" : "Look %d starred in Peds > Saved Character Looks", index);
+    util::notify(removing ? "Look %d taken out of Saved Character Looks" : "Look %d starred in Model Changer > Saved Character Looks", index);
     ui::refresh();
 }
 
@@ -511,12 +682,76 @@ bool outfitVariant(uint64_t key, int dir, uint64_t* out, std::string* outName) {
     return true;
 }
 
+int spawnerMenu() { return g_spawnMenu; }
+
+// 0.11.0: what was the Peds page is Player > Model Changer (becoming someone: a model, a story character, the person
+// you face, your saved NPCs and looks); the model list it linked to is its Choose a Model page; the Ped Spawner is
+// under Spawner (spawnerMenu()). The pages keep their ids, so their remembered values stay.
 int buildMenu() {
-    int id = ui::create("Peds", "ped_clothing");
-    int changer = ui::create("Model Changer", "model_changer");
+    int id = ui::create("Model Changer", "ped_clothing");
+    const int limits = ui::create("While You're a Model", "ped_model_limits");  // #41 and fighting as another ped (0.11.0)
+    g_wearPage = ui::create("Wear Their Look", "ped_wear_look");                 // Jason or Lucia in another look (0.11.0)
+    ui::get(g_wearPage).rebuild = [](ui::Menu& m) {
+        m.info("Now", "Who your story character looks like. To the game you're still Jason or Lucia, so the story "
+               "and your money stay yours.", [] { return wearlook::status(); });
+        m.link("Pick a Character", g_changerMenu, "Choose a Model: pick anyone to wear their look (with Mode "
+               "set to Wear Their Look).");
+        m.action("Next Outfit", "The character's next look (each is a whole outfit, including ones the game only "
+                 "uses in scenes).", [] { wearlook::nextLook(+1); })
+            .val([] { return wearlook::model() ? util::fmt("%d", wearlook::look()) : std::string("-"); });
+        m.action("Previous Outfit", "The character's previous look.", [] { wearlook::nextLook(-1); });
+        m.toggle("Match Body", wearlook::match(), "A woman's look goes on Lucia and a man's on Jason, switching "
+                 "characters first if needed, so nothing stretches. Off: whoever you are wears it.", [] { wearlook::saveSettings(); })
+            .noSave();
+        m.toggle("Keep It On", wearlook::keep(), "When the game redresses Jason or Lucia (cutscene, safe house, "
+                 "respawn, loading a save), the look goes back on within a few seconds.", [] { wearlook::saveSettings(); })
+            .noSave();
+        m.action("Wear Again", "Put the look back on now, after the game took it off or a mission paused Keep It On.", [] { wearlook::again(); });
+        m.action("Revert to Yourself", "Back to Jason's or Lucia's own look, exactly as before, with nothing of the "
+                 "other look left on.", [] { wearlook::revert(); });
+        m.info("Good to Know", "Jason and Lucia each keep their own look, even after loading a save. Revert before "
+               "using the Wardrobe. Child or very large looks can still look off.");
+    };
+    // Favorites (0.13.0): = on a ped or animal anywhere (Ped Spawner, Model Changer, Search All) puts it on Favorites >
+    // Peds: Enter spawns it beside you, Right becomes it (or wears its look, as Model Changer is set).
+    favorites::addKind("ped", "Peds", "Your favorite peds and animals: Enter spawns one beside you, Right becomes it.",
+                       [](ui::Menu& m, const std::string& id) {
+        const uint64_t key = strtoull(id.c_str(), nullptr, 16);
+        auto& all = models::list(models::PEDS);
+        for (size_t i = 0; i < all.size(); ++i) {
+            if (all[i].key != key) continue;
+            const bool was = g_spawnHere, rej = g_showRejected;
+            g_spawnHere = true;
+            g_showRejected = true;  // a favorite stays listed (grayed if the game rejects it)
+            const size_t before = m.items.size();
+            addModelItems(m, std::vector<int>{int(i)}, "");
+            g_spawnHere = was;
+            g_showRejected = rej;
+            if (m.items.size() != before + 1) return false;
+            const std::string pretty = m.items.back().label;
+            m.right([key, pretty] { become(key, pretty); }, "Become");
+            return true;
+        }
+        return false;
+    });
+    int changer = ui::create("Choose a Model", "model_changer");
+    g_changerMenu = changer;
     g_spawnMenu = ui::create("Ped Spawner", "ped_spawner");
     g_catMenu = ui::create("Category", "ped_category");
     g_searchMenu = ui::create("Search Peds", "ped_search");
+    // Search All (0.13.0): peds by name, spawned beside you as from Spawner > Ped Spawner > Search All Peds.
+    search::addSource("Peds", [](ui::Menu& m, const std::string& q) {
+        const bool was = g_spawnHere;
+        g_spawnHere = true;  // each row keeps it (spawn, not become)
+        std::vector<int> all(models::list(models::PEDS).size());
+        for (size_t i = 0; i < all.size(); ++i) all[i] = int(i);
+        addModelItems(m, all, q);
+        g_spawnHere = was;
+    }, [](const std::string& q) {
+        g_spawnHere = true;
+        ui::get(g_searchMenu).filter = q;
+        ui::push(g_searchMenu);
+    });
     g_charMenu = ui::create("Story Characters", "story_characters");
     g_animalMenu = ui::create("Animals", "ped_animals");
     g_animalCtlMenu = ui::create("Animal Controls", "animal_controls");
@@ -524,21 +759,34 @@ int buildMenu() {
     buildSavedLooks();
 
     ui::get(id)
-        .link("Ped Spawner", g_spawnMenu, "Spawn any ped in front of you: every category in the list, from story characters to animals.")
-        .link("Model Changer", changer, "Become any ped the game accepts: story characters, police, gangs, animals and more.")
-        .link("Story Characters", g_charMenu, "Jason, Lucia and the other persistent story characters.")
-        .action("Play as Nearest NPC", "Take over the person you face within 10 m (else the nearest), on foot (only the street's own people: not "
-                "story characters or a story scene's cast, your bodyguards or animals): they come to where you stand and you play as them, with their own clothes. Restore "
-                "Original Character brings you back, and they stay in the world. Also in NPC Inspector: Play As Selected Ped.", [] {
+        .info("Current Model", "The model you're playing as.", [] { return nameOf(game::modelOf(game::me())); })
+        .list("Mode", wearlook::mode(), {"Wear Their Look", "Become Them"},
+              "Wear Their Look (recommended): you stay Jason or Lucia, so missions, the phone, shops and saving keep "
+              "working. Become Them: you play their model, for free roam only.",
+              [] { wearlook::saveSettings(); ui::refresh(); })
+        .noSave()  // kept in wear_look.ini
+        .markNew("0.11.0")
+        .link("Wear Their Look", g_wearPage, "The look you wear as Jason or Lucia: whose, which outfit, keep it on, "
+              "or go back to your own.")
+        .markNew("0.11.0")
+        .action("Restore Original Character", "Back to your own story character exactly as you were: from a model, "
+                "an NPC you took over, or a look. Works after a restart or a reload too.", [] { restoreOriginal(); })  // also takes a worn look off (wearlook::takeOff, 0.11.0)
+        .link("Restore Character (Failsafe)", failsafe::buildMenu(), "Last resort when Jason or Lucia won't come "
+              "back (invisible, no head or body): puts back the restore point Kerosene saved this session.")
+        .markNew("0.12.0")
+        .link("Choose a Model", changer, "Become any ped the game accepts: story characters, police, gangs, animals and more, by "
+              "category or by name.")
+        .link("Story Characters", g_charMenu, "Jason, Lucia and the other persistent story characters: spawn them or become them.")
+        .action("Play as Nearest NPC", "Take over the person you face (within 10 m, else the nearest) and play as "
+                "them in their own clothes. Not story characters, guards or animals.", [] {
             bool mission = false;
             const Ped p = nearestPlayable(&mission);
             if (!p.valid()) return util::notify(mission ? "Everyone near you is part of a story scene: use Copy Nearest NPC to become one"
                                                         : "Nobody on foot within 10 m to play as");
             playAs(p);
         })
-        .action("Copy Nearest NPC", "Become a copy of the person you face within 10 m (else the nearest): their model, in the clothes they wear. "
-                "It works on anyone, the people of a story scene too (who can't be taken over); the person stays where they "
-                "are. Restore Original Character brings you back.", [] {
+        .action("Copy Nearest NPC", "Become a copy of the person you face: their model and clothes. Works on anyone, "
+                "story scene cast too; they stay put.", [] {
             if (g_copying) return util::notify("Still copying: a moment");
             const Ped p = nearestPerson();
             if (!p.valid()) return util::notify("Nobody within 10 m to copy");
@@ -546,21 +794,42 @@ int buildMenu() {
             if (!jobs::post("Copying an NPC", [p] { wardrobe::becomeCopyOf(p); g_copying = false; ui::refresh(); }))
                 g_copying = false;
         })
-        .link("Saved NPCs", g_savedNpcsMenu, util::fmt("Save the person you face with their exact outfit, then spawn them again or "
-              "become them whenever you like. %d slots, kept between game sessions.", wardrobe::kSavedNpcs))
-        .val([] { return util::fmt("%d / %d", savedNpcCount(), wardrobe::kSavedNpcs); })
-        .link("Saved Character Looks", g_savedLooksMenu, util::fmt("Looks you starred (Right on a look in Character Looks): spawn "
-              "that model in that look, or become it. Up to %d, kept between game sessions.", kMaxSavedLooks))
+        .link("Saved NPCs", g_savedNpcsMenu, util::fmt("Save the person you face with their exact outfit, then spawn "
+              "or become them any time. %d slots, kept between sessions.", wardrobe::savedNpcSlots()))
+        .val([] { return util::fmt("%d / %d", savedNpcCount(), wardrobe::savedNpcSlots()); })
+        .link("Saved Character Looks", g_savedLooksMenu, util::fmt("Looks you starred in Character Looks: spawn that "
+              "model in that look, or become it. Up to %d, kept between sessions.", kMaxSavedLooks))
         .val([] { readSavedLooks(); return util::fmt("%zu", g_savedLooks.size()); })
+        // Issue #41: what a model can't do, and the two ways back that don't need the menu; 0.11.0: fighting as them.
+        .link("While You're a Model", limits, "What works while you play another ped, and how to get back: Phone "
+              "Guard, your character's fighting style, a Restore key.")
+        .val([] { return game::transformed() ? i18n::tr("story on hold") : std::string("-"); })
+        .markNew("0.11.0");
+    ui::get(limits)
+        .info("Story", "The real Jason or Lucia is hidden while you're another ped, so the swap, your partner, "
+              "missions and shops don't work, and phone Contacts crash the game.",
+              [] { return game::transformed() ? i18n::tr("story on hold") : std::string("-"); })
+        .toggle("Phone Guard", &g_phoneGuard, "When the phone comes up while you're another ped, you go back to your "
+                "story character before Contacts can crash the game.")
+        .rememberUnder("ped_clothing")  // where it was first (0.11.0 builds before this page)
+        .markNew("0.11.0")
+        .toggle("Fight Like Your Character", asplayer::enabled(), "The ped you become gets your fighting style, your "
+                "side, your health and your weapons. Off: it stays as the game made it.")
+        .markNew("0.11.0")
+        .toggle("Copy Flags", asplayer::copyFlags(), "Also copies the ped flags that still differ from your "
+                "character. Off by default (they're undocumented). Try it if a model can't do something you can.")
         .exp()
-        .action("Restore Original Character", "Back to your own story character, where you're standing now (beside the NPC, "
-                "when you were playing as one).", [] {
-            jobs::post("Restoring your character", [] {
-                if (!game::transformed()) return util::notify("You're already your own character");
-                util::notify(game::restoreOriginal() ? "You're yourself again" : "Couldn't switch back (ViceHook.log)");
-            });
-        })
-        .info("Current Model", "The model you're playing as.", [] { return nameOf(game::modelOf(game::me())); });
+        .markNew("0.11.0")
+        .action("Check", "Compares the ped you play with your story character and writes the differences to "
+                "ViceHook.log (\"as player check\"). Send that line with a report.",
+                [] { util::notify("%s", asplayer::compare().c_str()); })
+        .markNew("0.11.0")
+        .action("Restore Character Key", "A key for Restore Original Character. Press this, then a key, or hold one "
+                "pad button and press another. Esc: no key. Right clears it.",
+                [] { settingsm::rebindHotkey(ui::Hotkey::RestoreCharacter); })
+        .val([] { return settingsm::hotkeyValue(ui::Hotkey::RestoreCharacter); })
+        .right([] { settingsm::clearHotkey(ui::Hotkey::RestoreCharacter); }, "Clear Hotkey")
+        .markNew("0.11.0");
 
     auto fillCategories = [](ui::Menu& m, bool spawn) {
         m.link("Search All Peds", g_searchMenu, spawn ? "Find a ped by name and spawn it." : "Find a ped model by name.", [spawn] {
@@ -580,18 +849,24 @@ int buildMenu() {
                 for (size_t d = 0; d < cats.size(); ++d)
                     if (isAnimalCategory(cats[d].name))
                         for (int i : cats[d].items) total += shown(all[size_t(i)]) ? 1 : 0;
-                m.link("Animals", g_animalMenu, util::fmt(i18n::tr(spawn ? "%d animals by class (mammals, birds, reptiles, fish...) and habitat (land, water, sky). Select one to spawn it."
-                                                                         : "%d animals by class (mammals, birds, reptiles, fish...) and habitat (land, water, sky). Select one to become it.").c_str(), total),
+                m.link("Animals", g_animalMenu, util::fmt(i18n::tr(spawn ? "%d animals by class and habitat (land, "
+                                                                           "water, sky). Select one to spawn it."
+                                                                         : "%d animals by class and habitat (land, "
+                                                                           "water, sky). Select one to become it.").c_str(), total),
                        [spawn] { g_spawnHere = spawn; })
                     .val([total] { return util::fmt("%d", total); });
                 continue;
             }
             int ci = int(c);
-            m.link(cats[c].name, g_catMenu, util::fmt(spawn ? "%d peds. Select one to spawn it in front of you." : "%d models.", n), [ci, spawn] {
+            // 0.12.1: the game's category name in the menu's language (name.category.*, as its page title already was;
+            // the 18 categories 0.12.0 added had only that, so their links stayed English), known by its English name.
+            m.link(i18n::name("category", cats[c].name, cats[c].name), g_catMenu,
+                   util::fmt(spawn ? "%d peds. Select one to spawn it in front of you." : "%d models.", n), [ci, spawn] {
                  g_cat = ci;
                  g_spawnHere = spawn;
                  ui::get(g_catMenu).filter.clear();
              })
+                .saveAs(cats[c].name)
                 .val([n] { return util::fmt("%d", n); });
         }
         m.toggle("Show Rejected Models", &g_showRejected, "Also list names the game rejected (they can't be used).", [] { ui::refresh(); })
@@ -603,9 +878,9 @@ int buildMenu() {
     ui::get(g_spawnMenu).rebuild = [fillCategories](ui::Menu& m) {
         m.toggle("Despawn Previous", &g_despawnPrev, "Delete the last ped this spawner made when you spawn the next one.")
             .link("Clothing", wardrobe::pedClothingMenu(),
-                  "Dress the ped you spawned last: any piece from the catalog, what it wears, Take Off Everything, Put Clothes Back, outfits.",
+                  "Dress the ped you spawned last: any piece from the catalog, take things off, or put their clothes "
+                  "back.",
                   [] { pruneSpawned(); if (game::exists(g_last)) { npc::select(g_last); wardrobe::pedClothingFor(g_last, ""); } })
-            .exp()
             .action("Delete Last Spawned", "Remove the last ped this spawner made.", [] {
                 pruneSpawned();
                 if (!game::exists(g_last)) return util::notify("Nothing to delete");
@@ -649,14 +924,14 @@ int buildMenu() {
         auto& cats = models::categories(models::PEDS);
         if (g_cat == -1) {  // several categories at once (an animal class or habitat)
             m.title = g_pickTitle;
-            m.action("Search in " + m.title, "Filter this category by name.", [] { search(ui::currentMenu()); });
+            m.action(util::fmt("Search in %s", i18n::tr(m.title).c_str()), "Filter this category by name.", [] { search(ui::currentMenu()); });
             if (!m.filter.empty()) m.action("Clear Search", "Show the whole category.", [] { ui::get(ui::currentMenu()).filter.clear(); ui::refresh(); });
             addModelItems(m, g_pick, m.filter);
             return;
         }
         if (g_cat < 0 || g_cat >= int(cats.size())) return;
         m.title = i18n::name("category", cats[size_t(g_cat)].name, cats[size_t(g_cat)].name);
-        m.action("Search in " + m.title, "Filter this category by name.", [] { search(ui::currentMenu()); });
+        m.action(util::fmt("Search in %s", i18n::tr(m.title).c_str()), "Filter this category by name.", [] { search(ui::currentMenu()); });
         if (!m.filter.empty()) m.action("Clear Search", "Show the whole category.", [] { ui::get(ui::currentMenu()).filter.clear(); ui::refresh(); });
         addModelItems(m, cats[size_t(g_cat)].items, m.filter);
     };
@@ -697,7 +972,7 @@ int buildMenu() {
     ui::get(g_animalCtlMenu).rebuild = [](ui::Menu& m) { animals::rows(m); };
     ui::get(g_searchMenu).rebuild = [](ui::Menu& m) {
         m.action("Search...", "Type part of a model name, e.g. \"police\" or \"shark\".", [] { search(g_searchMenu); })
-            .val([] { return ui::get(g_searchMenu).filter.empty() ? std::string("(type)") : "\"" + ui::get(g_searchMenu).filter + "\""; });
+            .val([] { return ui::get(g_searchMenu).filter.empty() ? i18n::tr("(type)") : "\"" + ui::get(g_searchMenu).filter + "\""; });
         if (ui::get(g_searchMenu).filter.empty()) return;
         std::vector<int> all(models::list(models::PEDS).size());
         for (size_t i = 0; i < all.size(); ++i) all[i] = int(i);
@@ -708,21 +983,30 @@ int buildMenu() {
     for (const Character& c : kCharacters) {
         const Character cc = c;
         const std::string nm = charName(c);
-        ch.action("Spawn " + nm, "Spawn this story character next to you (only while the game has the character loaded).", [cc, nm] {
-              jobs::post(("Spawning " + nm).c_str(), [cc, nm] {
+        ch.action(util::fmt("Spawn %s", nm.c_str()), "Spawn this story character next to you (only while the game has the character loaded).", [cc, nm] {
+              jobs::post(util::fmt("Spawning %s", nm.c_str()).c_str(), [cc, nm] {
                   Ped p = characterPed(cc);
                   if (!game::exists(p)) return util::notify("%s isn't available at this point of the story", nm.c_str());
                   game::teleport(p, game::offset(game::me(), 0.f, 2.5f, 0.f));
                   util::notify("%s is here", nm.c_str());
               });
           }).exp();
-        ch.action("Become " + nm, "Switch your model to this character's model.", [cc, nm] {
-              jobs::post(("Becoming " + nm).c_str(), [cc, nm] {
+        const bool isLead = c.hash == 0x072B3FF4u || c.hash == 0xD058819Fu;
+        if (isLead) {  // 0.13.1 (#177): the character swap, whatever the Mode
+            const int want = c.hash == 0x072B3FF4u ? 1 : 0;
+            ch.action(util::fmt("Become %s", nm.c_str()), util::fmt(i18n::tr("Play as %s: the character swap, where you stand "
+                      "(from a model or an NPC, back to your story character first). A save keeps whoever you play.").c_str(), nm.c_str()), [want, nm] {
+                  jobs::post(util::fmt("Becoming %s", nm.c_str()).c_str(), [want] { becomeLead(want); });
+              });
+            continue;
+        }
+        ch.action(util::fmt("Become %s", nm.c_str()), "Use this character as Model Changer is set: wear their look "
+                  "as Jason or Lucia, or become their model.", [cc, nm] {
+              jobs::post(util::fmt("Becoming %s", nm.c_str()).c_str(), [cc, nm] {
                   Ped p = characterPed(cc);
                   uint64_t key = game::exists(p) ? game::modelOf(p) : 0;
                   if (!key) return util::notify("%s isn't available at this point of the story", nm.c_str());
-                  if (game::setPlayerModel(key)) becameNote(nm);
-                  else util::notify("The game didn't switch to %s", nm.c_str());
+                  becomeModel(key, nm, 0);
               });
           }).exp();
     }
@@ -730,7 +1014,21 @@ int buildMenu() {
     return id;
 }
 
-void tick() {}
+// UI fiber, every frame: the Restore Original Character hotkey, and four times a second the limits notice and Phone
+// Guard (four natives while you're a model, none while you're yourself), skipped while a job runs.
+void tick(double now) {
+    if (ui::hotkeyPressed(ui::Hotkey::RestoreCharacter)) restoreOriginal();
+    static double next = 0;
+    if (now < next || jobs::busy()) return;
+    next = now + 0.25;
+    const bool model = game::transformed();
+    limitsNotice(model);
+    phoneGuardPoll(model);
+}
+
+// Spawn by Hash (0.12.0): the Ped Spawner's spawn and Model Changer's change, by key.
+void spawnKey(uint64_t key, const std::string& label) { spawnBeside(key, label); }
+void becomeKey(uint64_t key, const std::string& label) { become(key, label); }
 
 void spawnNamed(const std::string& nameOrKey) {
     std::string s = util::trim(nameOrKey);

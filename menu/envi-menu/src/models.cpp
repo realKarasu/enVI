@@ -45,7 +45,16 @@ void addLine(Kind k, const std::string& raw) {
     if (m.name.empty()) return;
     if (parts.size() >= 3 && parts[2].size() > 2) m.key = strtoull(util::trim(parts[2]).c_str(), nullptr, 16);
     if (!m.key) m.key = util::modelKey(m.name);
-    if (parts.size() >= 4) m.setup = util::trim(parts[3]);
+    if (parts.size() >= 4) {
+        // "title=" (0.11.1) is the game's English name, not a version: it's taken out, so a plain row stays plain.
+        std::string setup;
+        for (const std::string& kv : util::split(util::trim(parts[3]), ';')) {
+            const std::string t = util::trim(kv);
+            if (t.rfind("title=", 0) == 0) m.title = util::trim(t.substr(6));
+            else if (!t.empty()) setup += (setup.empty() ? "" : ";") + t;
+        }
+        m.setup = setup;
+    }
     // A model may be listed under several categories (polmav: Helicopters and Emergency), and captured several times
     // in different versions (a police and a plain Lowline).
     for (const Model& o : g_list[k])
@@ -127,7 +136,11 @@ void validateSome(int budget) {
         while (budget > 0 && g_next[k] < lst.size()) {
             Model& m = lst[g_next[k]++];
             --budget;
-            if (m.state != 0) continue;
+            if (m.state != 0) {  // 0.13.1: a model listed twice (or a boat listed under Boats too) counts as checked too, so
+                ++g_checked[k];  // checked reaches listed (Diagnostics said 327 / 327 / 362 and looked unfinished)
+                if (m.state > 0) ++g_accepted[k];
+                continue;
+            }
             bool ok = kind == VEHICLES ? game::modelIsVehicle(m.key) : game::modelIsPed(m.key);
             // Duplicates (same model in two categories) share the verdict.
             for (Model& o : lst)
@@ -143,6 +156,16 @@ void validateSome(int budget) {
             }
         }
     }
+}
+
+std::string vehicleName(const Model& m) {
+    return i18n::name("vehicle", m.name, m.title.empty() ? prettyName(m.name) : m.title);
+}
+std::string vehicleName(uint64_t key) {
+    for (const Model& m : g_list[VEHICLES])
+        if (m.key == key && !m.title.empty()) return vehicleName(m);
+    const Model* m = find(VEHICLES, key);
+    return m ? vehicleName(*m) : std::string();
 }
 
 std::string prettyName(const std::string& name) {

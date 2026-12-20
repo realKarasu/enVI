@@ -1,5 +1,11 @@
 // Kerosene - Auto Drive: the vehicle you're driving takes you somewhere by itself.
 //
+// 0.11.0, from akarakalp's pull request #94 (cars checked in game by its author; boats, helicopters and planes not yet).
+// Changes from #94: arriving where the game itself clears the waypoint (as GTA does on arrival) is an arrival, not
+// "the waypoint was removed" with the car left rolling at speed; a pad takes the wheel back too (left stick or either
+// trigger), not only the keyboard; Turn Everything Off and Unload stop it (the game's drive task outlived Kerosene);
+// saving speed and style keeps settings.ini's header; Drive to Saved Location shows live distances.
+//
 // The player ped gets the game's own drive task (TASK_VEHICLE_DRIVE_TO_COORD, the call Menyoo's Auto Drive uses in GTA V)
 // with a cruise speed and a driving style: the game's own driver AI does the driving. The natives are in this build's
 // table, but their arguments are GTA V's. Everything it starts it also stops: on arrival, when you press a driving key,
@@ -96,9 +102,10 @@ void saveSettings() {
     ini.load(iniPath());  // keep everything else
     ini.seti("auto_drive_speed", g_speedKmh);
     ini.seti("auto_drive_style", g_style);
-    if (ini.save(iniPath(), "# enVI Menu settings (written by the menu; safe to edit while the game is closed)\n")) {
+    if (ini.save(iniPath(), "# Kerosene settings (written by the menu; safe to edit while the game is closed)\n")) {
         g_savedSpeed = g_speedKmh;
         g_savedStyle = g_style;
+        settingsm::save();  // puts settings.ini's own header back (it keeps the auto_drive_* keys)
     }
 }
 
@@ -227,9 +234,16 @@ bool vehicleNear(const Vector3& p) {
     return false;
 }
 
+// You're driving: a driving key, or on a pad the left stick or either trigger.
 bool driveKeyDown() {
     static const int keys[] = {'W', 'A', 'S', 'D', VK_SPACE, VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT};
     for (int k : keys) if (ui::keyDown(k)) return true;
+    util::Pad pad{};
+    if (util::padState(&pad)) {
+        constexpr int kStick = 16000, kTrigger = 60;  // well past the dead zone: a resting stick or finger isn't driving
+        if (std::abs(int(pad.lx)) > kStick || std::abs(int(pad.ly)) > kStick || pad.leftTrigger > kTrigger || pad.rightTrigger > kTrigger)
+            return true;
+    }
     return false;
 }
 
@@ -251,10 +265,10 @@ void begin(Target t, const Vector3& to, const std::string& label) {
     if (!v.valid() || !driving(me, v)) return util::notify("Get in the driver's seat first");
     g_kind = kindOf(v);
     if (t == Target::Wander && g_kind != Kind::Car) return util::notify("Cruise Around works in cars only");
-    if (g_kind == Kind::Heli && !game::nativeOk(kHeliMission)) return util::notify("%s: not available in this game build", kindName(g_kind));
-    if (g_kind == Kind::Plane && !game::nativeOk(kPlaneMission)) return util::notify("%s: not available in this game build", kindName(g_kind));
-    if (g_kind == Kind::Boat && !game::nativeOk(kBoatMission)) return util::notify("%s: not available in this game build", kindName(g_kind));
-    if (t == Target::Wander && !game::nativeOk(kWander)) return util::notify("%s: not available in this game build", "Cruise Around");
+    if (g_kind == Kind::Heli && !game::nativeOk(kHeliMission)) return util::notify("%s: not available in this game build", i18n::tr(kindName(g_kind)).c_str());
+    if (g_kind == Kind::Plane && !game::nativeOk(kPlaneMission)) return util::notify("%s: not available in this game build", i18n::tr(kindName(g_kind)).c_str());
+    if (g_kind == Kind::Boat && !game::nativeOk(kBoatMission)) return util::notify("%s: not available in this game build", i18n::tr(kindName(g_kind)).c_str());
+    if (t == Target::Wander && !game::nativeOk(kWander)) return util::notify("%s: not available in this game build", i18n::tr("Cruise Around").c_str());
     const Vector3 at = game::coords(v);
     if (t != Target::Wander && flatDist(at, to) < arriveAt()) return util::notify("You're already there");
     if (active()) TASK::CLEAR_PED_TASKS(me, FALSE, FALSE);
@@ -275,6 +289,12 @@ void begin(Target t, const Vector3& to, const std::string& label) {
     else
         util::notify("Auto Drive: on the way (%d km/h, %.1f km). A driving key or %s takes over", int(cruise() * 3.6f + 0.5f),
                      flatDist(at, g_dest) / 1000.f, key.c_str());
+}
+
+// Where you are: the vehicle you're in, else you.
+Vector3 here() {
+    const Vehicle v = game::vehicle();
+    return v.valid() ? game::coords(v) : game::coords(game::me());
 }
 
 // Aircraft at the end: a helicopter lands, a plane is handed back to you in the air.
@@ -302,6 +322,7 @@ void start() {
 }
 
 void stop() { end("Auto Drive stopped"); }
+void reset() { end(""); }  // Turn Everything Off, Unload: quietly
 
 void toggle() {
     if (active()) stop();
@@ -310,7 +331,7 @@ void toggle() {
 
 void tick(double now) {
     loadSettings();
-    if (ui::keyPressed(ui::hotkey(ui::Hotkey::AutoDrive)) && !ui::textInputActive() && !ui::capturingKey()) toggle();
+    if (ui::hotkeyPressed(ui::Hotkey::AutoDrive)) toggle();
     if (g_phase == Phase::Off) return;
     // Your own keys take over at once (every frame, not only on the checks below), unless the menu has them.
     if (now - g_since > kGrace && !ui::isOpen() && driveKeyDown()) return end("Auto Drive off: you're driving");
@@ -353,7 +374,11 @@ void tick(double now) {
     const Vector3 at = game::coords(v);
     if (g_target == Target::Waypoint) {
         Vector3 wp;
-        if (!waypointNow(&wp)) return end("Auto Drive off: the waypoint was removed");
+        if (!waypointNow(&wp)) {
+            // The game clears a waypoint you reach: near the end that's an arrival, not a waypoint taken away.
+            if (std::min(flatDist(at, g_dest), flatDist(at, g_wp)) < kSlowDown) return arrive(me, v, now);
+            return end("Auto Drive off: the waypoint was removed");
+        }
         if (flatDist(wp, g_wp) > kRetarget) {  // a new waypoint: go there instead
             setTarget(wp, at);
             g_retries = 0;
@@ -406,20 +431,19 @@ int buildMenu() {
     std::vector<std::string> styles;
     for (const Style& s : kStyles) styles.push_back(s.name);
     const int id = ui::create("Auto Drive", "auto_drive");
+    ui::get(id).newIn = "0.11.0";  // NEW on the Auto Drive link until it's opened
     g_savedMenu = ui::create("Drive to Saved Location", "auto_drive_saved");
     g_placesMenu = ui::create("Drive to a Place", "auto_drive_places");
 
     ui::get(g_savedMenu).rebuild = [](ui::Menu& m) {
         const auto marks = bookmarks::list();
         if (marks.empty()) {
-            m.info("Nothing here yet.", "Save a spot in Teleport & Bookmarks > Saved Locations first.");
+            m.info("Nothing here yet.", "Save a spot in Teleport > Saved Locations first.");
             return;
         }
-        const Vehicle v = game::vehicle();
-        const Vector3 at = v.valid() ? game::coords(v) : game::coords(game::me());
         for (const auto& p : marks)
             m.action(p.name, "Drive there by itself.", [p] { begin(Target::Fixed, p.pos, p.name); })
-                .val([p, at] { return util::fmt("%.1f km", flatDist(at, p.pos) / 1000.f); });
+                .val([p] { return util::fmt("%.1f km", flatDist(here(), p.pos) / 1000.f); });  // live, while you drive
     };
     ui::get(g_placesMenu).rebuild = [](ui::Menu& m) {
         const Vehicle v = game::vehicle();
@@ -434,13 +458,12 @@ int buildMenu() {
         if (places.empty()) m.info("No matches", "Nothing in locations.txt matches that.");
         for (const auto& p : places)
             m.action(p.name, "Drive there by itself.", [p] { begin(Target::Fixed, p.pos, p.name); })
-                .val([p, at] { return util::fmt("%.1f km", flatDist(at, p.pos) / 1000.f); });
+                .val([p] { return util::fmt("%.1f km", flatDist(here(), p.pos) / 1000.f); });
     };
 
     ui::get(id)
-        .action("Drive to Waypoint", "Your vehicle takes itself to the waypoint on the map (a car to the road nearest it). Get in the "
-                "driver's seat and set a waypoint first. W, A, S, D, Space or the arrow keys take the wheel back; it slows down near "
-                "the end and stops when you arrive. Boats, helicopters (they land) and planes too: not yet checked in game.",
+        .action("Drive to Waypoint", "Your vehicle drives itself to the map waypoint and stops there. Set a "
+                "waypoint, sit in the driver's seat, then press. Steer or brake to take over.",
                 [] { start(); })
         .val([] {
             if (!active()) return i18n::tr("Off");
@@ -451,22 +474,23 @@ int buildMenu() {
         })
         .link("Drive to Saved Location", g_savedMenu, "Your saved locations (bookmarks): pick one and it drives there.")
         .link("Drive to a Place", g_placesMenu, "The 1,400+ named places: nearest first, or search by name, street or area.")
-        .action("Cruise Around", "No destination: the car drives around the city by itself, keeping to the roads, until you take "
-                "the wheel or stop it. For filming. Cars only.", [] { begin(Target::Wander, Vector3{}, ""); })
+        .action("Cruise Around", "No destination: the car wanders the city on the roads until you take the wheel. "
+                "Good for filming. Cars only.", [] { begin(Target::Wander, Vector3{}, ""); })
         .action("Stop Auto Drive", "Gives the wheel back to you.", [] { stop(); })
-        .integer("Auto Drive Speed", &g_speedKmh, 30, 200, 10, "%d km/h", "The speed the car keeps on the way (it slows for "
-                 "corners and near the end). Changes at once, also while driving, and is remembered.", [] { applyChange(); })
-        .list("Driving Style", &g_style, styles, "Calm keeps to the traffic rules; Fast goes round traffic and through red lights; "
-              "Aggressive drives as fast as it can, dirt tracks too; Off-Road goes the shortest way, across fields. Changes at once, also while "
-              "driving, and is remembered.", [] { applyChange(); })
-        .info("Vehicle Type", "What Auto Drive takes it for: Car (roads), Boat, Helicopter (lands at the end) or Plane (hands "
-              "you the controls at the end, at least 250 km/h).", [] {
+        .integer("Auto Drive Speed", &g_speedKmh, 30, 200, 10, "%d km/h", "The speed Auto Drive keeps (it slows for "
+                 "corners and the end). Changes at once and is remembered.", [] { applyChange(); })
+        .list("Driving Style", &g_style, styles, "Calm obeys traffic rules, Fast weaves and runs red lights, "
+              "Aggressive goes flat out, Off-Road cuts across fields. Changes at once.", [] { applyChange(); })
+        .info("Vehicle Type", "What Auto Drive treats your vehicle as: Car, Boat, Helicopter (lands at the end) or "
+              "Plane (hands you control at the end).", [] {
             const Vehicle v = game::vehicle();
             return v.valid() ? i18n::tr(kindName(kindOf(v))) : std::string("-");
         })
-        .action("Hotkey", "Starts or stops Auto Drive. Press this, then the key you want (Esc cancels); also in Menu Settings > Hotkeys.",
+        .action("Hotkey", "Starts or stops Auto Drive. Press this, then a key, or hold one pad button and press "
+                "another. Esc: no key. Right clears it.",
                 [] { settingsm::rebindHotkey(ui::Hotkey::AutoDrive); })
-        .val([] { return settingsm::hotkeyValue(ui::Hotkey::AutoDrive); });
+        .val([] { return settingsm::hotkeyValue(ui::Hotkey::AutoDrive); })
+        .right([] { settingsm::clearHotkey(ui::Hotkey::AutoDrive); }, "Clear Hotkey");
     return id;
 }
 

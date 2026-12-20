@@ -3,8 +3,8 @@ Third-party material in Kerosene
 
 ViceHook (MIT) - https://github.com/0x000NULL/vicehook
   ViceHook.dll and, in the larp zip, bin\xinput1_4.dll (ViceHook's loader for larp) are built from the
-  larp-support branch of https://github.com/ACDevkit/vicehook: ViceHook 0.3.2 plus larp support
-  and SDL 3 pads, offered upstream as a pull request.
+  larp-support branch of https://github.com/ACDevkit/vicehook: upstream ViceHook 0.10.1 plus its loader
+  for larp, Nerr and VODKA and createTextureFromPixels / setTexturePixels (reports 0.10.1).
   Licence: ViceHook-LICENSE.txt. Its own third-party notes: ViceHook-NOTICE.md.
 
 SDL 3 (zlib) - https://libsdl.org, https://github.com/libsdl-org/SDL
@@ -22,6 +22,17 @@ Wallet method (MIT) - KillianG/gta6-mod-sdk (src/game/wallet.cpp) and letilav0/V
   1.0.2.1, and KillianG's byte checks before any call. Kerosene's code (src/wallet.cpp) is its own.
   https://github.com/KillianG/gta6-mod-sdk  https://github.com/letilav0/VISE
 
+Fix Game Weather (used as research; 0.13.0) - the launch build's stuck weather
+  - lowbit, ps5-gta6-weather (GPL-3.0, https://github.com/lowbit/ps5-gta6-weather): the season left on winter, the
+    script weather locks and holds that never end, and where the PS5 01.002.001 build keeps them.
+  - VI-Patch by ZiZc3, TaPiOn- and idarius: the story conditions that start each season.
+  - sov87 / maxdoorman, larp-weather-fix (GPL-3.0-or-later, https://github.com/sov87/larp-weather-fix): the Xbox
+    1.0.2.1 addresses of the story condition set, the mission and activity flags and the atmosphere presets, the
+    timed-weather patch (mov r8b,1 -> mov r8b,bl in SET_WEATHER_TYPE), and the free-roam timings it is based on.
+  - larp (larpcity 1.3.1's experimental weather fix): the hold check and the season switch it calls.
+  Each address was found again in game_scarlett_master.exe 1.0.2.1 and is checked in the running game before use
+  (research/weather/FIX-NOTES.md). No code of theirs is in Kerosene: src/weatherfix.cpp is its own.
+
 Paying a character (GPL-3.0-or-later, used as research) - worldsmith by worldsmithh and the worldsmith contributors.
   Also research for Criminal Profile: worldsmith's core/src/character.rs names the profile condition 3 Irredeemable
   (found by Gamen0ut, pull request #55).
@@ -29,10 +40,10 @@ Paying a character (GPL-3.0-or-later, used as research) - worldsmith by worldsmi
   credited through the game's own transaction call, which creates the cash item when there is none (so it works from
   $0). The addresses for game build 1.0.2.1 were found by woxa99 (github.com/woxa99, pull request #20). No worldsmith
   code is included; Kerosene's code (src/wallet.cpp) is its own.
-  Clear Wanted Level clears the heat too the way worldsmith's core/src/wanted.rs (clear_all) does: the same natives, in
-  the same order, with the same arguments (the incident, the records with the law, the five kinds of heat on you and
-  your vehicle, the criminal status, the chase difficulty and pending police reports). Kerosene's code (src/player.cpp,
-  clearWantedAndHeat) is its own.
+  Body Layers (0.12.1, Wardrobe, from Syarx's pull request #66) takes the idea of worldsmith's Skin pieces: every layer
+  of the body that is not clothing, each switched off and on, and worldsmith's list of the 8 pubic hair items
+  (core/src/outfit.rs), which names their rows. No worldsmith code is included: Kerosene's code (src/wardrobe.cpp) is
+  built on its own MetaPed reads.
 
 Vehicle unlock without the Key Cloner (MIT) - oakboat/gta6master (src/vehicle_spawn.cpp); letilav0/VISE does the same
   (unlock_and_clear_hotwire). No Key Needed and Unlock (No Key) (0.10.1, from Gamen0ut's pull request #54) make the
@@ -53,6 +64,36 @@ Vehicle Mods: paint catalog and nitrous (MIT) - letilav0/VISE (docs/re-deep/vehi
   _GET_PURCHASABLE_PAINT_RGB 0xCC9674C536710C5C, _HAS_NITROUS 0xCAC43A3DF62352DD, _SET_NITROUS_LEVEL 0xF8608BD96BB7A1E7
   and _OVERRIDE_NITROUS_CAPACITY 0x20040CD6E8318D64. Kerosene's code (src/vehmods.cpp, src/vehcustom.cpp) is its own.
   https://github.com/letilav0/VISE
+
+Vehicle Pictures: the picture reader (MIT OR Apache-2.0) - bcpack-rs by Ahmet Dedeler
+  src/ttpf.cpp (0.13.0) is a C++ port of bcpack-rs's BCPack BC7 / rANS decoding, Gfx10 mip layout and detiling and
+  BC7 / BC1 block decoding, which Kerosene uses to read the game's own vehicle pictures from its texture store at run
+  time (no picture is included or saved). Its RDS5 / ETPF reading follows the SixNG format notes, its detiling and
+  mip-tail placement paryzius' ttpf-viewer. Used under the MIT licence.
+  https://github.com/Ahmet-Dedeler/bcpack-rs
+
+Vehicle Pictures: rANS model tables and lane decoder (MIT) - Microsoft silicon-rans
+  The model tables and the per-lane decoder in src/ttpf.cpp are those of mdu_minirans.v, via bcpack-rs.
+  MIT License, Copyright (c) Microsoft Corporation; the full notice is in src/ttpf.cpp.
+  https://github.com/microsoft/silicon-rans
+
+MurmurHash3 (public domain) - Austin Appleby: the name hash of the game's texture names (src/ttpf.cpp).
+
+No Spread / No Recoil - Gamen0ut, pull request #242 (Kerosene's own contributor; README, Credits).
+
+Weapon types, checked against (no data included) - DurtyFree/gta-vi-data-dumps (weapons.json, build 1.0.2.1)
+  The 112 weapon types the game's weapon archive holds match that dump's list (research/weapons/CATALOG.md). Nothing
+  from it is part of Kerosene.
+  https://github.com/DurtyFree/gta-vi-data-dumps
+
+Mod Shop part lists (MIT) - menyoo-dx12 v3.1.x (max_out_vehicle_lsc_mods), via fraustiz's issue #128 and Gamen0ut's
+  pull request #133
+  The Mod Shop (0.11.1) lists a vehicle's slots and the parts each slot accepts with the game's own functions that
+  menyoo-dx12 calls for game build 1.0.2.1: 0x03816DB0 (the car's slots), 0x03817190 (the parts for a slot) and
+  0x04D9C130 (the game's free for their data). Kerosene's code (src/vehmods.cpp, src/vehshop.cpp) is its own.
+
+Vehicle list check - DurtyFree/gta-vi-data-dumps (vehicles.json, build 1.0.2.1)
+  Used only to confirm that data/vehicles.txt lists every one of the game's 327 vehicle models; no data copied.
 
 Relationship and Criminal Profile (MIT) - oakboat/gta6master (src/player_progress.cpp)
   Relationship (0.10.1, pull request #57) sets Jason and Lucia's relationship the way gta6master does: the relationship
@@ -104,8 +145,28 @@ Body Shape method (GPL-3.0-or-later) - Modmee Character Editor by Modmee, built 
   The names of the game's body controls (the Body Shape slider labels) come from SixNG by holdmysocks
   (crates/sixng-core/src/bodyshape.rs, GPL-3.0), the library behind OpenVI by TheoBIET (GPL-3.0).
 
+Fight Like Your Character, Wear Their Look and Match Body (0.11.0; research only, no code included)
+  - letilav0/VISE (MIT, https://github.com/letilav0/VISE): the ped config flag numbers of game build 1.0.2.1 (the four
+    that keep a ped from fighting as the player: 25, 131, 197, 724), the brawling-style natives, and the protagonist
+    switch (_CHANGE_PLAYER_TO_PED into the other lead, and the waits around it) that Match Body uses.
+  - Sweet-Victory/protagonist-swap-mod (GPL-3.0-or-later): a lead staying themselves to the game in another
+    character's look, and that a lead built from another model lacks its brawling style.
+  - VIper (GPL-3.0-or-later, https://github.com/viper-community/viper): the ped attribute list its Ped Shared Assets
+    copies, behind the attribute ranks Fight Like Your Character copies.
+  Kerosene's code (src/asplayer.cpp, src/wearlook.cpp, src/looks.cpp, src/game.cpp) is its own.
+
+Ped bodies (data) - DurtyFree/gta-vi-data-dumps, https://github.com/DurtyFree/gta-vi-data-dumps
+  src/ped_bodies.inc (0.11.0) is generated from its peds.json (game build 1.0.2.1) by tools/re/gen_ped_bodies.py: for
+  each human model in peds.txt, the body it's built on (its FragName) and its scale, so Match Body can put a woman's
+  look on Lucia and a man's on Jason. Its ped data also showed which brawling style and health config the leads use.
+
+Ped categories (data) - DurtyFree/gta-vi-data-dumps, https://github.com/DurtyFree/gta-vi-data-dumps
+  Kerosene\peds.txt (0.12.0) is sorted by tools/gen_ped_categories.py from its peds.json (game build 1.0.2.1): each
+  ped's personality, relationship group and loadout put mission peds with gangs, police, security, military and the
+  rest; 2,164 of its unnamed records were named by matching their hashes against the name list below.
+
 Model names (MIT) - ViceViewerVI / OpenVI-CE public GTA VI name list.
-  Kerosene\vehicles.txt and Kerosene\peds.txt.
+  Kerosene\vehicles.txt and Kerosene\peds.txt; the drawable names behind the NPC gear names in Extra Pieces (0.12.0).
 
 Blip natives and names (MIT) - openrage, https://github.com/ragetools/openrage
   Game Minimap Blips use what openrage's GTA VI NativeDB and name lists (assets/gta6_script_names) record for
@@ -123,3 +184,35 @@ GTA VI Landmarks Data (CC BY 4.0)
   Used for: the positions in Kerosene\locations.txt.
   Changes: reformatted for Kerosene, regions and categories added, only places with a position kept.
   License: https://creativecommons.org/licenses/by/4.0/
+
+Armour Vest - worldsmith by worldsmithh (GPL-3.0-or-later)
+  The Armour Vest (0.11.0, from SixEyedVixen's pull request #68) sets the player's armour profile the way worldsmith
+  does: the unnamed native 0x3A50383585BB93AA with joaat("standard_player_armour"), after the Wardrobe's Body Armor
+  vest is on. Only that call and its argument are used; Kerosene's code (src/player.cpp) is its own.
+  https://github.com/worldsmithh/WorldSmithTrainerVI
+
+Objects (Spawn by Hash, 0.12.0) - ViceHook's spawning notes, with ScriptHook VI's (CC BY 4.0)
+  Objects are created the way ViceHook's spawnObject creates them (https://github.com/ACDevkit/vicehook, docs/SPAWNING.md:
+  the object create task 0x5A67CA801EB43EC7 and VI_CREATE_OBJECT_ASYNC's cells), which builds on ScriptHook VI's
+  published notes (https://github.com/modpapi/scripthook-vi). Kyuhl wrote the same create for Kerosene first, for his
+  Spooner (github.com/Kyuhl, pull request #106). Kerosene's code (src/spawn.cpp, src/game.cpp) is its own.
+
+Training Levels: muscle and weight - worldsmith by worldsmithh (core/src/body.rs, GPL-3.0-or-later, used as research)
+  Health & Fitness (0.12.0) reads Jason's and Lucia's muscle (stat 29) and weight (stat 14) through the reader
+  0x5BEA2E0B99571F5A, the stats worldsmith documents; strength changes set the muscle with 0xC9441974E6FA0BD7, which
+  Syarx found for Kerosene (github.com/Syarx, pull request #100). Max health (30), max stamina (31) and the +10 per
+  level are codeApe-7's research (pull request #160), checked against the 1.0.2.1 Game Modes and Shared script
+  listings on leonidapedia.wiki. Only those numbers are used; no worldsmith code is included, and Kerosene's code
+  (src/training_data.cpp, src/training_menu.cpp, from Daniel210191's pull request #134) is its own.
+  https://github.com/worldsmithh/WorldSmithTrainerVI
+
+Heat tier hashes - worldsmith by worldsmithh (core/src/wanted.rs, GPL-3.0-or-later)
+  Clear Heat recognizes a police record by its heat tier, one of the six criminal-status hashes worldsmith lists
+  (0xDCE6E966, 0xB846A9F9, 0x79899614, 0x622EEB4E, 0x5D81EFFB, 0x9326A70C). Only those values are used; no worldsmith
+  code is (worldsmith's own heat clear goes through natives, which didn't clear it on 1.0.2.1). The record layout was
+  found in game (Gamen0ut, pull request #62). https://github.com/worldsmithh/WorldSmithTrainerVI
+
+Character widths - Selawik by Microsoft (SIL Open Font License 1.1)
+  The menu measures text with each character's advance width (src/ui.cpp kAdvance, 0.11.0), taken from Selawik, the
+  open font Microsoft made to Segoe UI's metrics (Regular and Bold, interpolated for Semibold). Only those numbers are
+  used; no font file is shipped. https://github.com/microsoft/Selawik

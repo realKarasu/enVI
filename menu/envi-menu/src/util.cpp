@@ -8,6 +8,8 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <map>
+#include <mutex>
 
 extern HMODULE g_module;  // main.cpp
 
@@ -40,7 +42,10 @@ void notify(const char* f, ...) {
     vsnprintf(buf, sizeof(buf), translated.c_str(), ap);
     va_end(ap);
     logLine((std::string("[enVI] ") + buf).c_str());
-    if (!ui::settings.cleanMode) showNotification(buf);
+    if (!ui::settings.cleanMode) {
+        ui::notice(buf, isWarning(f));
+        wine::noteToast();
+    }
 }
 
 void toast(const char* f, ...) {
@@ -51,41 +56,30 @@ void toast(const char* f, ...) {
     va_start(ap, f);
     vsnprintf(buf, sizeof(buf), translated.c_str(), ap);
     va_end(ap);
-    showNotification(buf);
+    ui::notice(buf, isWarning(f));
+    wine::noteToast();
+}
+
+// 0.13.1: a warning or error, by the English wording the call was written with (the text shown may be a translation):
+// a failure, a refusal or a reason why not. Shown only with Settings > Appearance > Warning & Error Notifications on;
+// ViceHook.log always has it. A confirmation ("Spawned", "press again to confirm") is never one.
+bool isWarning(const char* english) {
+    if (!english || !*english) return false;
+    const std::string s = lower(english);
+    static const char* const kWords[] = {"couldn't", "could not", "can't", "cannot", "isn't", "didn't", "doesn't", "won't",
+                                         "wasn't", "aren't", "hasn't", "wouldn't", "failed", "error", "not found",
+                                         "unavailable", "refused", "missing", "(vicehook.log", "vicehook.log has",
+                                         "not a ped model", "not available", "keeps dressing", "paused:", "isn't in",
+                                         "first: ", "is off: ", "no longer supported"};
+    for (const char* w : kWords)
+        if (s.find(w) != std::string::npos) return true;
+    return false;
 }
 
 std::string upper(std::string s) {
-    // ASCII plus Latin-1 letters, so French headings (Paramètres du menu) become
-    // PARAMÈTRES DU MENU. Other scripts, including Chinese, have no case and stay as they are.
-    std::string out;
-    out.reserve(s.size());
-    for (size_t i = 0; i < s.size();) {
-        const unsigned char c = static_cast<unsigned char>(s[i]);
-        if (c < 0x80) {
-            out.push_back(c >= 'a' && c <= 'z' ? char(c - 32) : char(c));
-            ++i;
-            continue;
-        }
-        if ((c & 0xE0) == 0xC0 && i + 1 < s.size()) {
-            const unsigned char c2 = static_cast<unsigned char>(s[i + 1]);
-            const unsigned cp = (unsigned(c & 0x1F) << 6) | (c2 & 0x3F);
-            unsigned up = cp;
-            if (cp >= 0xE0 && cp <= 0xF6) up = cp - 0x20;        // à-ö
-            else if (cp >= 0xF8 && cp <= 0xFE) up = cp - 0x20;   // ø-þ
-            if (up == cp) {
-                out.push_back(char(c));
-                out.push_back(char(c2));
-            } else {
-                out.push_back(char(0xC0 | (up >> 6)));
-                out.push_back(char(0x80 | (up & 0x3F)));
-            }
-            i += 2;
-            continue;
-        }
-        out.push_back(char(c));
-        ++i;
-    }
-    return out;
+    for (char& c : s)
+        if (c >= 'a' && c <= 'z') c = char(c - 32);
+    return s;
 }
 
 std::string lower(std::string s) {
@@ -222,7 +216,10 @@ std::wstring toWide(const std::string& s) {
     return out;
 }
 
+bool pendingText(const std::wstring& path, std::string* text);  // below: a writeFileSoon not on disk yet
+
 bool fileExists(const std::wstring& p) {
+    if (pendingText(p, nullptr)) return true;
     DWORD a = GetFileAttributesW(p.c_str());
     return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
 }
@@ -241,53 +238,63 @@ std::wstring dataDir() {
     static std::wstring dir;
     if (dir.empty()) {
         dir = moduleDir() + L"enVI\\";
-        // Migrate legacy Kerosene/ViceVI data folders if enVI\ doesn't exist yet.
-        const std::wstring oldK = moduleDir() + L"Kerosene";
-        const std::wstring oldV = moduleDir() + L"ViceVI";
-        if (GetFileAttributesW(dir.c_str()) == INVALID_FILE_ATTRIBUTES) {
-            if (GetFileAttributesW(oldK.c_str()) != INVALID_FILE_ATTRIBUTES)
-                MoveFileW(oldK.c_str(), dir.substr(0, dir.size() - 1).c_str());
-            else if (GetFileAttributesW(oldV.c_str()) != INVALID_FILE_ATTRIBUTES)
-                MoveFileW(oldV.c_str(), dir.substr(0, dir.size() - 1).c_str());
-        }
+        // enVI keeps its data in enVI\: a Kerosene\ (or older ViceVI\) folder is moved there once so settings carry over.
+        if (GetFileAttributesW(dir.c_str()) == INVALID_FILE_ATTRIBUTES)
+            for (const wchar_t* name : {L"Kerosene", L"ViceVI"}) {
+                const std::wstring old = moduleDir() + name;
+                if (GetFileAttributesW(old.c_str()) != INVALID_FILE_ATTRIBUTES) {
+                    MoveFileW(old.c_str(), dir.substr(0, dir.size() - 1).c_str());
+                    break;
+                }
+            }
         CreateDirectoryW(dir.c_str(), nullptr);
     }
     return dir;
 }
 
+// Lines of a file's text (a UTF-8 BOM dropped, \r\n or \n).
+void addLines(std::vector<std::string>& lines, std::string& cur, const char* buf, size_t n, bool first) {
+    size_t i = 0;
+    if (first && n >= 3 && (unsigned char)buf[0] == 0xEF && (unsigned char)buf[1] == 0xBB && (unsigned char)buf[2] == 0xBF)
+        i = 3;  // UTF-8 BOM
+    for (; i < n; ++i) {
+        if (buf[i] == '\n') {
+            if (!cur.empty() && cur.back() == '\r') cur.pop_back();
+            lines.push_back(cur);
+            cur.clear();
+        } else {
+            cur += buf[i];
+        }
+    }
+}
+
 std::vector<std::string> readLines(const std::wstring& path) {
     std::vector<std::string> lines;
-    FILE* f = _wfopen(path.c_str(), L"rb");
-    if (!f) return lines;
     std::string cur;
-    char buf[4096];
-    size_t n;
-    bool first = true;
-    while ((n = fread(buf, 1, sizeof(buf), f)) > 0) {
-        size_t i = 0;
-        if (first && n >= 3 && (unsigned char)buf[0] == 0xEF && (unsigned char)buf[1] == 0xBB && (unsigned char)buf[2] == 0xBF)
-            i = 3;  // UTF-8 BOM
-        first = false;
-        for (; i < n; ++i) {
-            if (buf[i] == '\n') {
-                if (!cur.empty() && cur.back() == '\r') cur.pop_back();
-                lines.push_back(cur);
-                cur.clear();
-            } else {
-                cur += buf[i];
-            }
+    std::string pending;
+    if (pendingText(path, &pending)) {
+        addLines(lines, cur, pending.data(), pending.size(), true);
+    } else {
+        FILE* f = _wfopen(path.c_str(), L"rb");
+        if (!f) return lines;
+        char buf[4096];
+        size_t n;
+        bool first = true;
+        while ((n = fread(buf, 1, sizeof(buf), f)) > 0) {
+            addLines(lines, cur, buf, n, first);
+            first = false;
         }
+        fclose(f);
     }
     if (!cur.empty()) {
         if (cur.back() == '\r') cur.pop_back();
         lines.push_back(cur);
     }
-    fclose(f);
     return lines;
 }
 
-bool writeFile(const std::wstring& path, const std::string& text) {
-    // Write to a temp file and swap it in, so a crash mid-write never leaves a half file.
+// Write to a temp file and swap it in, so a crash mid-write never leaves a half file.
+bool writeNow(const std::wstring& path, const std::string& text) {
     std::wstring tmp = path + L".tmp";
     FILE* f = _wfopen(tmp.c_str(), L"wb");
     if (!f) return false;
@@ -295,6 +302,122 @@ bool writeFile(const std::wstring& path, const std::string& text) {
     ok = fclose(f) == 0 && ok;
     if (!ok) { DeleteFileW(tmp.c_str()); return false; }
     return MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
+}
+
+// ---- Writes off the game thread (0.11.1) ------------------------------------------------------------------------------
+// settings.ini was written on the game's frame, twice per change (Remember Options' keys, then the menu's): a temp file
+// and a swap each, which antivirus software can make take several milliseconds (8-11 ms with perf_log, as a hitch).
+// writeFileSoon hands the text to a short-lived thread; the newest text per file wins, so a change written twice in a
+// row reaches the disk once. Until it's there, readLines and fileExists give the new text, so a module that loads the
+// file meanwhile builds on it. A writeFile of the same file (another module's) supersedes it. The thread holds its own
+// reference to Kerosene.asi, so an unload or hot reload waits for the write. Not in the simulator: there it's writeFile.
+struct Pending {
+    std::string text;
+    uint64_t gen;
+};
+std::mutex g_wLock;  // g_pending, g_wGen, g_wRunning
+std::map<std::wstring, Pending> g_pending;
+uint64_t g_wGen = 0;
+bool g_wRunning = false;
+std::mutex g_wDisk;  // one write to disk at a time
+
+std::map<std::wstring, double> g_held;  // under g_wLock: files whose writes are dropped until then (holdFiles)
+bool heldLocked(const std::wstring& path) {
+    if (g_held.empty()) return false;
+    auto it = g_held.find(path);
+    return it != g_held.end() && now() < it->second;
+}
+
+bool pendingText(const std::wstring& path, std::string* text) {
+    std::lock_guard<std::mutex> lock(g_wLock);
+    if (g_pending.empty()) return false;
+    auto it = g_pending.find(path);
+    if (it == g_pending.end()) return false;
+    if (text) *text = it->second.text;
+    return true;
+}
+
+// Writes `path` if `gen` is still the newest text for it, then drops it from g_pending.
+void writePending(const std::wstring& path, const std::string& text, uint64_t gen) {
+    std::lock_guard<std::mutex> disk(g_wDisk);
+    {
+        std::lock_guard<std::mutex> lock(g_wLock);
+        auto it = g_pending.find(path);
+        if (it == g_pending.end() || it->second.gen != gen) return;  // replaced meanwhile: the newer one is written next
+    }
+    if (!writeNow(path, text)) log("could not write %s", toUtf8(path).c_str());
+    std::lock_guard<std::mutex> lock(g_wLock);
+    auto it = g_pending.find(path);
+    if (it != g_pending.end() && it->second.gen == gen) g_pending.erase(it);
+}
+
+bool writeFile(const std::wstring& path, const std::string& text) {
+    {
+        std::lock_guard<std::mutex> lock(g_wLock);
+        g_pending.erase(path);  // this text is newer than one still waiting
+        if (heldLocked(path)) return true;  // Reset Kerosene moved it aside: dropped
+    }
+    std::lock_guard<std::mutex> disk(g_wDisk);
+    return writeNow(path, text);
+}
+
+#if defined(_WIN32)
+DWORD WINAPI writerMain(void* self) {
+    for (;;) {
+        std::wstring path;
+        std::string text;
+        uint64_t gen;
+        {
+            std::lock_guard<std::mutex> lock(g_wLock);
+            if (g_pending.empty()) {
+                g_wRunning = false;
+                break;
+            }
+            auto it = g_pending.begin();
+            path = it->first;
+            text = it->second.text;
+            gen = it->second.gen;
+        }
+        writePending(path, text, gen);
+    }
+    FreeLibraryAndExitThread(static_cast<HMODULE>(self), 0);
+    return 0;
+}
+#endif
+
+void writeFileSoon(const std::wstring& path, const std::string& text) {
+    uint64_t gen;
+    {
+        std::lock_guard<std::mutex> lock(g_wLock);
+        if (heldLocked(path)) return;  // Reset Kerosene moved it aside: dropped
+        gen = ++g_wGen;
+        g_pending[path] = {text, gen};
+#if defined(_WIN32)
+        if (g_wRunning) return;  // the running writer takes it
+        HMODULE self = nullptr;
+        if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, reinterpret_cast<LPCWSTR>(&writerMain), &self)) {
+            if (HANDLE t = CreateThread(nullptr, 64 * 1024, writerMain, self, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr)) {
+                g_wRunning = true;
+                CloseHandle(t);
+                return;
+            }
+            FreeLibrary(self);
+        }
+#endif
+    }
+    writePending(path, text, gen);  // no thread (or the simulator): now
+}
+
+void holdFiles(const std::vector<std::wstring>& paths, double seconds) {
+    {
+        std::lock_guard<std::mutex> lock(g_wLock);
+        const double until = now() + seconds;
+        for (const std::wstring& p : paths) {
+            g_held[p] = until;
+            g_pending.erase(p);
+        }
+    }
+    std::lock_guard<std::mutex> disk(g_wDisk);  // a write of one of them already under way ends before this returns
 }
 
 double now() {
@@ -346,6 +469,13 @@ bool Ini::save(const std::wstring& path, const char* header) const {
     return writeFile(path, out);
 }
 
+void Ini::saveSoon(const std::wstring& path, const char* header) const {
+    std::string out;
+    if (header) out += header;
+    for (const auto& p : kv) out += p.first + "=" + p.second + "\n";
+    writeFileSoon(path, out);
+}
+
 std::string Ini::get(const std::string& k, const std::string& def) const {
     for (const auto& p : kv)
         if (p.first == k) return p.second;
@@ -389,22 +519,22 @@ void Ini::seti(const std::string& k, int v) { set(k, fmt("%d", v)); }
 namespace {
 typedef BOOL(WINAPI* GetPadStateFn)(util::Pad*);
 typedef DWORD(WINAPI* XInputGetStateFn)(DWORD, XINPUT_STATE*);
-typedef UINT(WINAPI* JoyGetNumDevsFn)();
-typedef MMRESULT(WINAPI* JoyGetDevCapsWFn)(UINT_PTR, LPJOYCAPSW, UINT);
-typedef MMRESULT(WINAPI* JoyGetPosExFn)(UINT, LPJOYINFOEX);
 int g_padFamily = 0;  // util::padFamily
 void mergeStick(SHORT& x, SHORT& y, SHORT nx, SHORT ny) {
     if (std::abs(int(nx)) + std::abs(int(ny)) > std::abs(int(x)) + std::abs(int(y))) x = nx, y = ny;
 }
-SHORT axis16ToSigned(DWORD v) {
-    int s = int(v) - 32768;
-    if (s < -32768) s = -32768;
-    if (s > 32767) s = 32767;
-    return SHORT(s);
-}
+
+// enVI: a Sony pad through winmm (joyGetPosEx), for the touchpad click (button 13), which has no XInput bit. Under larp
+// the layer reads the DualSense over HID itself, so Kerosene's own HID reader leaves it alone; winmm still sees it. Its
+// buttons and sticks are merged too (OR-ed, so a pad also seen another way is still one press).
+SHORT axis16ToSigned(DWORD v) { return SHORT(std::clamp(int(v) - 32768, -32768, 32767)); }
+SHORT axisDown(DWORD v) { return SHORT(std::clamp(32767 - int(v), -32768, 32767)); }  // winmm: down positive
 bool g_sonyTouchpadDown = false;
 
 bool pollSonyWinmm(util::Pad* out) {
+    typedef UINT(WINAPI * JoyGetNumDevsFn)();
+    typedef MMRESULT(WINAPI * JoyGetDevCapsWFn)(UINT_PTR, LPJOYCAPSW, UINT);
+    typedef MMRESULT(WINAPI * JoyGetPosExFn)(UINT, LPJOYINFOEX);
     static JoyGetNumDevsFn fnNum = nullptr;
     static JoyGetDevCapsWFn fnCaps = nullptr;
     static JoyGetPosExFn fnPos = nullptr;
@@ -424,7 +554,7 @@ bool pollSonyWinmm(util::Pad* out) {
     g_sonyTouchpadDown = false;
     if (!fnNum || !fnCaps || !fnPos) return false;
     const double t = util::now();
-    if (sonySlot < 0 && t >= nextProbe) {
+    if (sonySlot < 0 && t >= nextProbe) {  // looked for at most every 2 s while there is none
         nextProbe = t + 2.0;
         const UINT n = std::min<UINT>(fnNum(), 16u);
         for (UINT i = 0; i < n; ++i) {
@@ -445,25 +575,25 @@ bool pollSonyWinmm(util::Pad* out) {
         return false;
     }
     const DWORD b = j.dwButtons;
-    if (b & (1u << 1)) out->buttons |= 0x1000;  // Cross -> A (Select)
-    if (b & (1u << 2)) out->buttons |= 0x2000;  // Circle -> B (Back)
-    if (b & (1u << 0)) out->buttons |= 0x4000;  // Square -> X
-    if (b & (1u << 3)) out->buttons |= 0x8000;  // Triangle -> Y
-    if (b & (1u << 4)) out->buttons |= 0x0100;  // L1 -> LB
-    if (b & (1u << 5)) out->buttons |= 0x0200;  // R1 -> RB
-    if (b & (1u << 8)) out->buttons |= 0x0020;  // Create/Share -> Back
-    if (b & (1u << 9)) out->buttons |= 0x0010;  // Options -> Start
-    if (b & (1u << 10)) out->buttons |= 0x0040; // L3
-    if (b & (1u << 11)) out->buttons |= 0x0080; // R3
-    if (b & (1u << 13)) g_sonyTouchpadDown = true; // Touchpad click (pad du milieu)
+    if (b & (1u << 1)) out->buttons |= 0x1000;   // cross -> A
+    if (b & (1u << 2)) out->buttons |= 0x2000;   // circle -> B
+    if (b & (1u << 0)) out->buttons |= 0x4000;   // square -> X
+    if (b & (1u << 3)) out->buttons |= 0x8000;   // triangle -> Y
+    if (b & (1u << 4)) out->buttons |= 0x0100;   // L1 -> LB
+    if (b & (1u << 5)) out->buttons |= 0x0200;   // R1 -> RB
+    if (b & (1u << 8)) out->buttons |= 0x0020;   // create / share -> Back
+    if (b & (1u << 9)) out->buttons |= 0x0010;   // options -> Start
+    if (b & (1u << 10)) out->buttons |= 0x0040;  // L3
+    if (b & (1u << 11)) out->buttons |= 0x0080;  // R3
+    if (b & (1u << 13)) g_sonyTouchpadDown = true;
     if (j.dwPOV < 36000) {
-        if (j.dwPOV <= 4500 || j.dwPOV >= 31500) out->buttons |= 0x0001; // D-pad Up
-        if (j.dwPOV >= 4500 && j.dwPOV <= 13500) out->buttons |= 0x0008; // D-pad Right
-        if (j.dwPOV >= 13500 && j.dwPOV <= 22500) out->buttons |= 0x0002; // D-pad Down
-        if (j.dwPOV >= 22500 && j.dwPOV <= 31500) out->buttons |= 0x0004; // D-pad Left
+        if (j.dwPOV <= 4500 || j.dwPOV >= 31500) out->buttons |= 0x0001;
+        if (j.dwPOV >= 4500 && j.dwPOV <= 13500) out->buttons |= 0x0008;
+        if (j.dwPOV >= 13500 && j.dwPOV <= 22500) out->buttons |= 0x0002;
+        if (j.dwPOV >= 22500 && j.dwPOV <= 31500) out->buttons |= 0x0004;
     }
-    mergeStick(out->lx, out->ly, axis16ToSigned(j.dwXpos), SHORT(-int(axis16ToSigned(j.dwYpos))));
-    mergeStick(out->rx, out->ry, axis16ToSigned(j.dwZpos), SHORT(-int(axis16ToSigned(j.dwRpos))));
+    mergeStick(out->lx, out->ly, axis16ToSigned(j.dwXpos), axisDown(j.dwYpos));
+    mergeStick(out->rx, out->ry, axis16ToSigned(j.dwZpos), axisDown(j.dwRpos));
     return true;
 }
 }  // namespace
@@ -486,20 +616,17 @@ bool util::padState(Pad* out) {
     }
     *out = Pad{};
     bool any = false;
-    if (hook && hook(out) != FALSE) {
+    if (hook) any = hook(out) != FALSE;
+    for (DWORD i = 0; !hook && xinput && i < 4; ++i) {
+        XINPUT_STATE s{};
+        if (xinput(i, &s) != ERROR_SUCCESS) continue;
         any = true;
-    } else if (xinput) {
-        for (DWORD i = 0; i < 4; ++i) {
-            XINPUT_STATE s{};
-            if (xinput(i, &s) != ERROR_SUCCESS) continue;
-            any = true;
-            const XINPUT_GAMEPAD& g = s.Gamepad;
-            out->buttons |= g.wButtons;
-            out->leftTrigger = std::max(out->leftTrigger, g.bLeftTrigger);
-            out->rightTrigger = std::max(out->rightTrigger, g.bRightTrigger);
-            mergeStick(out->lx, out->ly, g.sThumbLX, g.sThumbLY);
-            mergeStick(out->rx, out->ry, g.sThumbRX, g.sThumbRY);
-        }
+        const XINPUT_GAMEPAD& g = s.Gamepad;
+        out->buttons |= g.wButtons;
+        out->leftTrigger = std::max(out->leftTrigger, g.bLeftTrigger);
+        out->rightTrigger = std::max(out->rightTrigger, g.bRightTrigger);
+        mergeStick(out->lx, out->ly, g.sThumbLX, g.sThumbLY);
+        mergeStick(out->rx, out->ry, g.sThumbRX, g.sThumbRY);
     }
     const WORD fromHook = out->buttons;
     Pad hid{};
@@ -513,11 +640,18 @@ bool util::padState(Pad* out) {
         mergeStick(out->lx, out->ly, hid.lx, hid.ly);
         mergeStick(out->rx, out->ry, hid.rx, hid.ry);
     }
-    if (pollSonyWinmm(out)) any = true;
+    Pad mm{};
+    if (pollSonyWinmm(&mm)) {  // enVI: the touchpad, and the Sony pad larp keeps from the HID reader
+        any = true;
+        out->buttons |= mm.buttons;
+        mergeStick(out->lx, out->ly, mm.lx, mm.ly);
+        mergeStick(out->rx, out->ry, mm.rx, mm.ry);
+    }
     // Which labels the menu shows: the style of the pad a button was last pressed on. A press that came through
     // XInput / SDL from a PlayStation or Switch pad (a remapper, or the layer's SDL) shows that pad's style too.
     if (hid.buttons && hidFamily >= 0) g_padFamily = hidFamily;
     else if (fromHook) g_padFamily = pads::connectedFamily();
+    if (mm.buttons && !hid.buttons) g_padFamily = 1;  // enVI: a press read through winmm is a Sony pad's
     // Once per route, the first button seen (Kerosene's log says which way pads reach the menu).
     static bool saidHook = false, saidHid = false;
     if (fromHook && !saidHook) {
