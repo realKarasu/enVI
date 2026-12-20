@@ -598,6 +598,16 @@ bool pollSonyWinmm(util::Pad* out) {
 }
 }  // namespace
 
+bool util::onPluginUnload(void (*handler)()) {
+    using Register = void (*)(HMODULE, void (*)());
+    static const Register add = [] {
+        const HMODULE vh = GetModuleHandleW(L"ViceHook.dll");
+        return vh ? reinterpret_cast<Register>(reinterpret_cast<void*>(GetProcAddress(vh, "unloadHandlerRegister"))) : nullptr;
+    }();
+    if (!add || !handler || !g_module) return false;
+    add(g_module, handler);
+    return true;
+}
 bool util::padTouchpadDown() { return g_sonyTouchpadDown; }
 
 bool util::padState(Pad* out) {

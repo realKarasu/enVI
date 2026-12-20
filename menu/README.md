@@ -4,7 +4,7 @@ Part of [realKarasu/enVI](https://github.com/realKarasu/enVI). This is the sourc
 
 | File in the mods folder | Built from |
 |---|---|
-| `mods\enVI.asi` + `mods\enVI\` + `mods\ViceHook.dll` (**default enVI Menu**: player, BuckMe bank & cash, 327 vehicles, wardrobe, teleports, world, weapons, chaos) | `envi-menu/` (rebranded fork of [ACDevkit/Kerosene `v0.13.1-alpha`](https://github.com/ACDevkit/Kerosene/releases/tag/v0.13.1-alpha) on the ViceHook SDK, with `enVI Midnight` default theme, `F4` hotkey, and native Sony DualSense + Touchpad open) |
+| `mods\enVI.asi` + `mods\enVI\` + `mods\ViceHook.dll` (**default enVI Menu**: player, BuckMe bank & cash, 327 vehicles, wardrobe, teleports, world, weapons, chaos) | `envi-menu/` (rebranded fork of [ACDevkit/Kerosene `v0.14.1-alpha`](https://github.com/ACDevkit/Kerosene/releases/tag/v0.14.1-alpha) on the ViceHook SDK, with `enVI Midnight` default theme, `F4` hotkey, and native Sony DualSense + Touchpad open) |
 | `mods\viper_trainer.dll` (legacy Rust F4 menu) | `viper/mods/examples/trainer` on the VIper framework (`viper/crates`) |
 | `shvi\shvi_core.dll`, `shvi\plugins\trainer.asi` (legacy ScriptHook VI trainer) | `scripthook-vi` (ScriptHook VI with enVI's trainer changes) |
 
