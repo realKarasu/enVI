@@ -2031,6 +2031,7 @@ Layer layer() {
         if (nameBuf.empty()) return Layer::Victory;
         const wchar_t* name = nameBuf.c_str();
         if (_wcsnicmp(name, L"vodka", 5) == 0) return Layer::Vodka;
+        if (_wcsnicmp(name, L"tequila", 7) == 0) return Layer::Vodka;  // a fork of Vodka: its keys and mouse clip
         if (_wcsnicmp(name, L"shadder", 7) == 0) return Layer::Shadder;  // shadder-v10-engine.exe (0.13.1)
         if (_wcsnicmp(name, L"darner", 6) == 0) return Layer::Darner;
         if (_wcsnicmp(name, L"minixs", 6) == 0) return Layer::Larp;
